@@ -10,6 +10,40 @@ private func thumbnailTestFolder() throws -> URL {
     return folder
 }
 
+private final class DecodeGate: @unchecked Sendable {
+    let starts: AsyncStream<URL>
+    private let startsContinuation: AsyncStream<URL>.Continuation
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var active = 0
+    private var peak = 0
+    private var urls: [URL] = []
+
+    init() {
+        (starts, startsContinuation) = AsyncStream.makeStream()
+    }
+
+    var activeCount: Int { lock.withLock { active } }
+    var peakCount: Int { lock.withLock { peak } }
+    var decodedURLs: [URL] { lock.withLock { urls } }
+
+    func enter(_ url: URL, shouldWait: (Int) -> Bool = { _ in true }) {
+        let index = lock.withLock {
+            active += 1
+            peak = max(peak, active)
+            urls.append(url)
+            return urls.count
+        }
+        startsContinuation.yield(url)
+        if shouldWait(index) { semaphore.wait() }
+        lock.withLock { active -= 1 }
+    }
+
+    func release(_ count: Int = 1) {
+        for _ in 0..<count { semaphore.signal() }
+    }
+}
+
 /// Ensures thumbnails have independent 3 GiB / 50,000-image defaults and reuse decoded pixels.
 @Test
 func thumbnailCacheDefaultsAndReuse() async throws {
@@ -98,8 +132,9 @@ func cancelledThumbnailDecodeIsReusable() async throws {
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
     let loaded = try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
-    let loader = ThumbnailLoader(byteLimit: 1024 * 1024) { _ in
-        withUnsafeCurrentTask { $0?.cancel() }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(byteLimit: 1024 * 1024) { url in
+        gate.enter(url)
         return loaded
     }
     weak var grant: FileAccess?
@@ -108,6 +143,10 @@ func cancelledThumbnailDecodeIsReusable() async throws {
         grant = access
         return try await loader.load(at: url, access: access)
     }
+    var starts = gate.starts.makeAsyncIterator()
+    _ = await starts.next()
+    request.cancel()
+    gate.release()
     await #expect(throws: CancellationError.self) { try await request.value }
     #expect(grant == nil)
     let reused = try await loader.load(at: url, access: FileAccess(url: folder))
@@ -177,4 +216,92 @@ func thumbnailCountLimit() async throws {
     let uncachedFull = ImageStore(countLimit: 0)
     _ = try await uncachedFull.load(at: urls[0], generation: 1)
     #expect(await uncachedFull.cachedBytes == 0)
+}
+
+/// Ensures thumbnail decoding runs concurrently off the actor while respecting maxConcurrentDecodes.
+@Test
+func thumbnailParallelDecodingAndConcurrencyLimit() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let urls = (0..<4).map { folder.appendingPathComponent("image\($0).png") }
+    for url in urls { try fixture(at: url) }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(byteLimit: 1024 * 1024, maxConcurrentDecodes: 2) { url in
+        gate.enter(url)
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    let access = FileAccess(url: folder)
+    var starts = gate.starts.makeAsyncIterator()
+    let tasks = urls.map { url in
+        Task { try await loader.load(at: url, access: access) }
+    }
+    _ = await starts.next()
+    _ = await starts.next()
+    #expect(gate.activeCount == 2)
+    #expect(gate.peakCount == 2)
+    gate.release(1)
+    _ = await starts.next()
+    #expect(gate.peakCount == 2)
+    gate.release(3)
+    for task in tasks {
+        let loaded = try await task.value
+        #expect(loaded.image.width == 12)
+    }
+    #expect(gate.peakCount == 2)
+    #expect(gate.activeCount == 0)
+}
+
+/// Ensures a thumbnail request cancelled while waiting for a worker slot skips decoding and releases its grant.
+@Test
+@MainActor
+func cancelledQueuedThumbnailSkipsDecode() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let urls = ["a.png", "b.png"].map { folder.appendingPathComponent($0) }
+    for url in urls { try fixture(at: url) }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(byteLimit: 1024 * 1024, maxConcurrentDecodes: 1) { url in
+        gate.enter(url)
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    var starts = gate.starts.makeAsyncIterator()
+    let first = Task { try await loader.load(at: urls[0], access: FileAccess(url: folder)) }
+    _ = await starts.next()
+    weak var queuedGrant: FileAccess?
+    let queued = Task {
+        let access = FileAccess(url: folder)
+        queuedGrant = access
+        return try await loader.load(at: urls[1], access: access)
+    }
+    try await Task.sleep(for: .milliseconds(20))
+    queued.cancel()
+    await #expect(throws: CancellationError.self) { try await queued.value }
+    #expect(queuedGrant == nil)
+    #expect(gate.decodedURLs == [urls[0]])
+    gate.release()
+    _ = try await first.value
+}
+
+/// Ensures an in-flight thumbnail decode from a previous generation cannot overwrite a refreshed cache.
+@Test
+func inFlightDecodeBeforeRefreshDoesNotPolluteNewGeneration() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("image.png")
+    try fixture(at: url)
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(byteLimit: 1024 * 1024, maxConcurrentDecodes: 2) { url in
+        gate.enter(url) { $0 == 1 }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    let access = FileAccess(url: folder)
+    var starts = gate.starts.makeAsyncIterator()
+    let stale = Task { try await loader.load(at: url, access: access, generation: 0) }
+    _ = await starts.next()
+    let refreshed = try await loader.load(at: url, access: access, generation: 1)
+    gate.release()
+    let staleResult = try await stale.value
+    #expect(staleResult.image !== refreshed.image)
+    let reused = try await loader.load(at: url, access: access, generation: 1)
+    #expect(reused.image === refreshed.image)
 }
