@@ -266,6 +266,15 @@ public enum ImageLoader {
     }
 }
 
+extension URL {
+    /// Compares file locations when checking folder grants.
+    /// URL equality also compares the trailing slash, which only some directory URLs have,
+    /// so it can reject a grant for the correct folder.
+    public func hasSamePath(as other: URL) -> Bool {
+        standardizedFileURL.path == other.standardizedFileURL.path
+    }
+}
+
 // Each queued operation retains its grant until completion, even after another session opens.
 // URL scope methods are thread-safe; the immutable lease is shared with the serial worker.
 public final class FileAccess: @unchecked Sendable {
@@ -281,7 +290,7 @@ public final class FileAccess: @unchecked Sendable {
 
     /// A discovered child uses its parent's live grant, including while a background read finishes.
     public init?(childFolder url: URL, of parent: FileAccess) {
-        guard url.deletingLastPathComponent().standardizedFileURL == parent.url.standardizedFileURL,
+        guard url.deletingLastPathComponent().hasSamePath(as: parent.url),
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
             values.isDirectory == true, values.isSymbolicLink == false, values.isPackage != true
         else { return nil }

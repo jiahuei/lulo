@@ -258,7 +258,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         heading.isHidden = entries.isEmpty
         count.isHidden = entries.isEmpty
         // Reordering/filtering does not invalidate the selected image; refresh still does.
-        let selected = entries.first { $0.url == selectedURL }
+        let selectedIndex = entries.firstIndex { $0.url == selectedURL }
+        let selected = selectedIndex.map { entries[$0] }
         let folderSelected = selected != nil && selected?.image == nil
         if self.selectedURL != selected?.url || refreshed {
             self.selectedURL = selected?.url
@@ -272,8 +273,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             exposure.stringValue = ""
         }
         posterRating.setRating(selected?.image?.rating)
-        let selection = entries.firstIndex(where: { $0.url == selectedURL }).map { IndexPath(item: $0, section: 0) }
-        let paths: Set<IndexPath> = selection.map { [$0] } ?? []
+        let paths: Set<IndexPath> = selectedIndex.map { [IndexPath(item: $0, section: 0)] } ?? []
         let selectionChanged = collection.selectionIndexPaths != paths
         if selectionChanged { collection.selectionIndexPaths = paths }
         needsLayout = true
@@ -341,18 +341,21 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         selectionChanged?(entries[(index + delta + entries.count) % entries.count].url)
     }
 
+    private func selectVertical(_ direction: Int) {
+        guard let index = entries.firstIndex(where: { $0.url == selectedURL }),
+            let next = collectionLayout.geometry.verticalNeighbor(of: index, direction: direction)
+        else { return }
+        selectionChanged?(entries[next].url)
+    }
+
     private func navigate(_ key: UInt16) {
-        guard let index = entries.firstIndex(where: { $0.url == selectedURL }), !entries.isEmpty else { return }
-        let next: Int?
         switch key {
-        case 123, 124:
-            selectAdjacent(key == 123 ? -1 : 1)
-            return
-        case 125: next = collectionLayout.geometry.verticalNeighbor(of: index, direction: 1)
-        case 126: next = collectionLayout.geometry.verticalNeighbor(of: index, direction: -1)
-        default: next = nil
+        case 123: selectAdjacent(-1)
+        case 124: selectAdjacent(1)
+        case 125: selectVertical(1)
+        case 126: selectVertical(-1)
+        default: break
         }
-        if let next { selectionChanged?(entries[next].url) }
     }
 
     @objc private func openPoster() { openSelection?() }

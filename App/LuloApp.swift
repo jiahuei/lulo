@@ -90,6 +90,10 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
         if menuItem.action == #selector(trashImage) { return viewer?.canTrashCurrentImage == true }
         if menuItem.action == #selector(refreshImages) { return viewer?.canRefresh == true }
+        // In Gallery, these commands step through folders as well as images.
+        let item = viewer?.isGalleryVisible == true ? "Item" : "Image"
+        if menuItem.action == #selector(previousImage) { menuItem.title = "Previous \(item)" }
+        if menuItem.action == #selector(nextImage) { menuItem.title = "Next \(item)" }
         if menuItem.action == #selector(showRows) || menuItem.action == #selector(showPreview) {
             let selected = menuItem.action == #selector(showRows) ? GalleryLayout.rows : .preview
             menuItem.state = viewer?.isGalleryVisible == true && viewer?.selectedGalleryLayout == selected ? .on : .off

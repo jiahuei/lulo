@@ -461,7 +461,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         fileAccess = access
         setGalleryVisible(false)
         let parent = url.deletingLastPathComponent().standardizedFileURL
-        if folderAccess?.url.standardizedFileURL != parent { folderAccess = nil }
+        if let access = folderAccess, !access.url.hasSamePath(as: parent) { folderAccess = nil }
         do { _ = try ImageLoader.validateFormat(url) } catch {
             canvas.image = nil
             canvas.showMessage(
@@ -472,10 +472,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         loadSelection()
         startMonitoring()
-        if folderAccess?.url.standardizedFileURL == parent {
+        if folderAccess != nil {
             discoverFolder()
         } else {
-            folderAccess = nil
             // Yield so the directly opened image can display while the permission sheet is shown.
             let generation = session.generation
             DispatchQueue.main.async { [weak self] in
@@ -507,9 +506,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             if self.folderPanel === panel { self.folderPanel = nil }
             self.updateStatus()
             guard self.session.generation == generation, response == .OK, let url = panel.url else { return }
-            // Compare paths, not URLs. Only some directory URLs end with a slash,
-            // so URL equality can reject the folder that was requested.
-            guard url.standardizedFileURL.path == parent.path else {
+            guard url.hasSamePath(as: parent) else {
                 self.status.stringValue = "Choose “\(parent.lastPathComponent)” to allow folder navigation."
                 return
             }
@@ -518,24 +515,25 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 self.browseFolder(access, selecting: self.folderAccess?.url)
                 return
             }
-            self.useAuthorizedFolder(access)
-            if purpose == .gallery {
+            // Keep the image visible if the grant is rejected. Gallery has nothing to show without a folder.
+            if self.useAuthorizedFolder(access), purpose == .gallery {
                 self.setGalleryVisible(true)
             }
         }
     }
 
     // The caller supplies the user's grant (or an owned test directory in the unsandboxed harness).
-    func useAuthorizedFolder(_ access: FileAccess) {
-        guard let openedURL,
-            access.url.standardizedFileURL == openedURL.deletingLastPathComponent().standardizedFileURL
-        else {
+    // Returns whether the grant covers the opened image's folder and is now in use.
+    @discardableResult
+    func useAuthorizedFolder(_ access: FileAccess) -> Bool {
+        guard let openedURL, access.url.hasSamePath(as: openedURL.deletingLastPathComponent()) else {
             status.stringValue = "Choose the containing folder to enable navigation."
-            return
+            return false
         }
         folderAccess = access
         startMonitoring()
         discoverFolder()
+        return true
     }
 
     @objc func allowFolderNavigation() {
@@ -617,6 +615,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     if self.refreshRequest == currentRefresh { self.refreshingFolder = false }
                     switch result {
                     case .success(let contents):
+                        // When filters hide every image, Gallery highlights the first folder without storing it.
+                        // Store it before the entries change.
+                        // Otherwise a new matching image takes the selection from that folder.
+                        if self.galleryVisible { self.selectedFolder = self.selectedGalleryFolder }
                         self.folders = contents.folders
                         if let folder = self.selectedFolder, !contents.folders.contains(folder) {
                             self.selectedFolder = nil
@@ -750,6 +752,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         previous.isEnabled = !entries.isEmpty || (galleryVisible && !folders.isEmpty)
         next.isEnabled = previous.isEnabled
+        // In Gallery, these buttons step through folders as well as images.
+        let item = galleryVisible ? "item" : "image"
+        for (button, title) in [(previous, "Previous \(item)"), (next, "Next \(item)")] {
+            button.toolTip = title
+            button.setAccessibilityLabel(title)
+        }
         trash.isEnabled = canTrashCurrentImage
         var filters: [String] = []
         let ratings = ratingButtons.filter { $0.state == .on }.map(\.title)

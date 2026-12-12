@@ -532,6 +532,10 @@ enum RenderPreviews {
         }
         (window.attachedSheet as? NSOpenPanel)?.cancel(nil)
         settle()
+        // A grant for a different folder must be rejected and leave the image visible.
+        guard !viewer.useAuthorizedFolder(FileAccess(url: folder.deletingLastPathComponent())),
+            gallery.isHidden, !canvas.isHidden, canvas.image != nil
+        else { throw PreviewError.galleryFailed(line: #line) }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         viewer.toggleGallery()
         guard viewer.selectedGalleryLayout == .preview, layouts.selectedIndex == 0,
@@ -668,7 +672,12 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         viewer.showRows()
         try key(36)
-        try waitUntil { window.title == "Empty" && collection.numberOfItems(inSection: 0) == 0 }
+        // The title and item count are already correct during the scan. The message confirms that it finished.
+        try waitUntil {
+            window.title == "Empty" && collection.numberOfItems(inSection: 0) == 0
+                && descendants(gallery).compactMap { $0 as? MessageView }
+                    .contains { !$0.isHidden && $0.headline == "No images remaining" }
+        }
         viewer.openParentFolder()
         try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 1 }
         viewer.openParentFolder()
@@ -726,11 +735,48 @@ enum RenderPreviews {
         try key(36)
         try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentImage }
         // In image view, Command-Up Arrow shows the image's folder in Gallery with the image selected.
-        guard viewer.canOpenParentFolder else { throw PreviewError.galleryFailed(line: #line) }
+        guard viewer.canOpenParentFolder,
+            let previous = toolbarControl(window, "Previous") as? NSButton,
+            let next = toolbarControl(window, "Next") as? NSButton,
+            previous.accessibilityLabel() == "Previous image", next.accessibilityLabel() == "Next image"
+        else { throw PreviewError.galleryFailed(line: #line) }
         viewer.openParentFolder()
         guard !gallery.isHidden, window.title == "Album",
-            collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)]
+            collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)],
+            previous.accessibilityLabel() == "Previous item", next.accessibilityLabel() == "Next item"
         else { throw PreviewError.galleryFailed(line: #line) }
+        // When a filter hides every image, Gallery highlights the folder.
+        // A refresh that adds a matching image must keep that folder selected, and Return must open it.
+        jpeg.performClick(nil)
+        guard collection.numberOfItems(inSection: 0) == 1 else { throw PreviewError.galleryFailed(line: #line) }
+        try Data().write(to: child.appendingPathComponent("added.jpg"))
+        viewer.refreshImages()
+        try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        try key(36)
+        try waitUntil { window.title == "Empty" && collection.numberOfItems(inSection: 0) == 1 }
+        viewer.openParentFolder()
+        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 2 }
+        // Previous and Next cross between the folder and the images, and wrap at both ends.
+        jpeg.performClick(nil)
+        guard collection.numberOfItems(inSection: 0) == 3,
+            collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
+        else { throw PreviewError.galleryFailed(line: #line) }
+        for (button, index) in [(next, 1), (next, 2), (next, 0), (previous, 2), (previous, 1), (previous, 0)] {
+            button.performClick(nil)
+            guard collection.selectionIndexPaths == [IndexPath(item: index, section: 0)] else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+        }
+        // Deleting the selected folder moves the selection to an image.
+        try FileManager.default.removeItem(at: empty)
+        viewer.refreshImages()
+        try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
         // A new explicit open must close the gallery and discard its old cells and thumbnail requests.
         viewer.open(fixture)
         try waitUntil { gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent }

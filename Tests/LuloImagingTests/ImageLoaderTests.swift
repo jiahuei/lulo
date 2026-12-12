@@ -234,6 +234,27 @@ func galleryFolderDiscovery() throws {
     }
 }
 
+/// Ensures a folder grant works whether or not its URL ends with a slash, and still rejects other folders.
+@Test(arguments: [true, false])
+func folderGrantIgnoresTrailingSlash(_ slash: Bool) throws {
+    try withFolder { root in
+        let current = root.appendingPathComponent("current", isDirectory: true)
+        let child = current.appendingPathComponent("child", isDirectory: true)
+        let sibling = root.appendingPathComponent("sibling", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
+        let granted = URL(fileURLWithPath: current.path, isDirectory: slash)
+        #expect(granted.absoluteString.hasSuffix("/") == slash)
+        for other in [true, false] {
+            #expect(granted.hasSamePath(as: URL(fileURLWithPath: current.path, isDirectory: other)))
+            #expect(!granted.hasSamePath(as: URL(fileURLWithPath: sibling.path, isDirectory: other)))
+        }
+        let grant = FileAccess(url: granted)
+        #expect(FileAccess(childFolder: child, of: grant) != nil)
+        #expect(FileAccess(childFolder: sibling, of: grant) == nil)
+    }
+}
+
 /// Ensures a child folder keeps its parent's grant alive after the gallery drops the parent,
 /// and that the parent grant cannot be used to open a sibling folder.
 @Test
