@@ -30,6 +30,10 @@ struct DecodedImageCache<Value: Sendable> {
 
     mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
         if let index = entries.firstIndex(where: { $0.url == url }) {
+            // Avoid letting a slower decode of an older file version evict a newer cached version.
+            if entries[index].stamp != stamp, (try? FileStamp(url: url)) != stamp {
+                return
+            }
             cachedBytes -= entries.remove(at: index).cost
         }
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
