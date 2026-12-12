@@ -1,3 +1,5 @@
+import CoreGraphics
+import CoreMedia
 import Foundation
 import LuloCore
 import Testing
@@ -53,4 +55,41 @@ func movieThumbnailRecovery() async throws {
     try bytes.write(to: movie)
     let recovered = try await loader.load(at: movie, access: access)
     #expect(recovered.image !== frame.image)
+}
+
+/// Ensures sampling stays away from the ends and invalid durations use the single-frame fallback.
+@Test
+func movieSampleTimes() {
+    let duration = CMTime(seconds: 10, preferredTimescale: 600)
+    #expect(MovieLoader.sampleTimes(duration).map(\.seconds) == [1, 3, 5, 7, 9])
+    for invalid in [CMTime.zero, .indefinite, .invalid] {
+        #expect(MovieLoader.sampleTimes(invalid).isEmpty)
+    }
+}
+
+/// Ensures adding motion reuses the still, accounts for every frame and respects byte and refresh limits.
+@Test
+func movieAnimationCache() async throws {
+    let url = try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+    let access = FileAccess(url: url)
+    let loader = ThumbnailLoader()
+    let still = try await loader.load(at: url, access: access)
+    #expect(still.frames.count == 1)
+    let animated = try await loader.load(at: url, access: access, animateMovie: true)
+    let frames = animated.frames
+    #expect(frames.count == 5)
+    #expect(frames.first === still.image)
+    #expect(frames.allSatisfy { $0.width < $0.height && $0.height <= 320 })
+    let cost = frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+    #expect(await loader.cachedBytes == cost)
+    let reused = try await loader.load(at: url, access: access, animateMovie: true)
+    #expect(reused.frames.last === frames.last)
+    let refreshed = try await loader.load(at: url, access: access, generation: 1)
+    #expect(refreshed.frames.count == 1 && refreshed.image !== still.image)
+    #expect(await loader.cachedBytes == refreshed.image.bytesPerRow * refreshed.image.height)
+
+    let small = ThumbnailLoader(byteLimit: cost - 1)
+    let uncached = try await small.load(at: url, access: access, animateMovie: true)
+    #expect(uncached.frames.count == 5)
+    #expect(await small.cachedBytes == 0)
 }

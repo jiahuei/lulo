@@ -708,6 +708,46 @@ enum RenderPreviews {
                     $0.textField?.stringValue == movie.lastPathComponent && $0.imageView?.image != nil
                 }
         }
+        // The poster and tile should cycle without a mouse event and freeze when disabled.
+        window.makeKeyAndOrderFront(nil)
+        func movieTile() -> NSImageView? {
+            collection.visibleItems().first { $0.textField?.stringValue == movie.lastPathComponent }?.imageView
+        }
+        guard let tile = movieTile(),
+            let poster = descendants(gallery).compactMap({ $0 as? NSImageView }).first(where: {
+                !($0 is GalleryThumbnailView)
+            }), viewer.animatesVideoThumbnails
+        else { throw PreviewError.movieFailed(line: #line) }
+        try waitUntil { poster.image != nil }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion {
+            let first = tile.image
+            let firstPoster = poster.image
+            try waitUntil { tile.image !== first && poster.image !== firstPoster }
+        }
+        viewer.toggleVideoThumbnails()
+        let frozen = tile.image
+        let frozenPoster = poster.image
+        RunLoop.current.run(until: Date().addingTimeInterval(1.3))
+        guard !Preferences(defaults: .standard).animateVideoThumbnails, tile.image === frozen,
+            poster.image === frozenPoster, view.player == nil
+        else { throw PreviewError.movieFailed(line: #line) }
+        viewer.showRows()
+        viewer.toggleVideoThumbnails()
+        try waitUntil { movieTile()?.image != nil }
+        let before = movieTile()?.image
+        if reduceMotion {
+            RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+            guard movieTile()?.image === before else { throw PreviewError.movieFailed(line: #line) }
+        } else {
+            try waitUntil { movieTile()?.image !== before && movieTile()?.image != nil }
+            window.orderOut(nil)
+            let hidden = movieTile()?.image
+            RunLoop.current.run(until: Date().addingTimeInterval(1.3))
+            guard movieTile()?.image === hidden else { throw PreviewError.movieFailed(line: #line) }
+            window.makeKeyAndOrderFront(nil)
+            try waitUntil { movieTile()?.image !== hidden && movieTile()?.image != nil }
+        }
         viewer.toggleGallery()
         try waitUntil { !view.isHidden }
         viewer.nextImage()

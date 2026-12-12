@@ -55,18 +55,20 @@ public struct Preferences: Equatable, Sendable {
     public var sort: SortMethod
     public var ascending: Bool
     public var blurredBackground: Bool
+    public var animateVideoThumbnails: Bool
     public var galleryLayout: GalleryLayout
     public var rowsTargetHeight: Double
     public var previewTileSize: Double
 
     public init(
         sort: SortMethod = .name, ascending: Bool = true,
-        blurredBackground: Bool = false, galleryLayout: GalleryLayout = .preview,
+        blurredBackground: Bool = false, animateVideoThumbnails: Bool = true, galleryLayout: GalleryLayout = .preview,
         rowsTargetHeight: Double = 200, previewTileSize: Double = 128
     ) {
         self.sort = sort
         self.ascending = ascending
         self.blurredBackground = blurredBackground
+        self.animateVideoThumbnails = animateVideoThumbnails
         self.galleryLayout = galleryLayout
         self.rowsTargetHeight = GalleryLayout.rows.snappedSize(rowsTargetHeight)
         self.previewTileSize = GalleryLayout.preview.snappedSize(previewTileSize)
@@ -76,6 +78,7 @@ public struct Preferences: Equatable, Sendable {
         sort = defaults.string(forKey: "sortMethod").flatMap(SortMethod.init(rawValue:)) ?? .name
         ascending = defaults.object(forKey: "sortAscending") as? Bool ?? true
         blurredBackground = defaults.bool(forKey: "blurredBackground")
+        animateVideoThumbnails = defaults.object(forKey: "animateVideoThumbnails") as? Bool ?? true
         galleryLayout = defaults.string(forKey: "galleryLayout").flatMap(GalleryLayout.init(rawValue:)) ?? .preview
         rowsTargetHeight = GalleryLayout.rows.snappedSize(defaults.object(forKey: "rowsTargetHeight") as? Double ?? 200)
         previewTileSize = GalleryLayout.preview.snappedSize(
@@ -86,6 +89,7 @@ public struct Preferences: Equatable, Sendable {
         defaults.set(sort.rawValue, forKey: "sortMethod")
         defaults.set(ascending, forKey: "sortAscending")
         defaults.set(blurredBackground, forKey: "blurredBackground")
+        defaults.set(animateVideoThumbnails, forKey: "animateVideoThumbnails")
         defaults.set(galleryLayout.rawValue, forKey: "galleryLayout")
         defaults.set(rowsTargetHeight, forKey: "rowsTargetHeight")
         defaults.set(previewTileSize, forKey: "previewTileSize")

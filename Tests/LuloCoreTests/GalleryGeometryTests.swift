@@ -64,7 +64,7 @@ func filterBadgeCountsCheckedValues() {
     #expect(filter.activeCount == 0)
 }
 
-/// Ensures Preview is the default and fallback while either saved layout survives reloads and explicit opens.
+/// Ensures Preview and movie animation default on and saved choices survive reloads and explicit opens.
 @Test(arguments: GalleryLayout.allCases)
 func presentationPreferencesRoundTrip(_ layout: GalleryLayout) throws {
     let name = UUID().uuidString
@@ -72,10 +72,12 @@ func presentationPreferencesRoundTrip(_ layout: GalleryLayout) throws {
     defer { defaults.removePersistentDomain(forName: name) }
     let initial = Preferences(defaults: defaults)
     #expect(initial == Preferences())
+    #expect(initial.animateVideoThumbnails)
     #expect(!initial.blurredBackground && initial.galleryLayout == .preview)
     #expect(initial.rowsTargetHeight == 200 && initial.previewTileSize == 128)
     var saved = initial
     saved.blurredBackground = true
+    saved.animateVideoThumbnails = false
     saved.galleryLayout = layout
     saved.rowsTargetHeight = 120
     saved.previewTileSize = 188

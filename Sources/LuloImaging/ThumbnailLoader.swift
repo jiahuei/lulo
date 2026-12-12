@@ -5,6 +5,9 @@ import LuloCore
 // CGImage is immutable and may be passed from the decoder to the main actor.
 public struct LoadedThumbnail: @unchecked Sendable {
     public let image: CGImage
+    // nil means only the still was requested. An empty result needs no further retries until refresh.
+    var additionalFrames: [CGImage]?
+    public var frames: [CGImage] { [image] + (additionalFrames ?? []) }
 }
 
 /// Keeps gallery decoding serial and independent of full-resolution viewer loads.
@@ -32,7 +35,9 @@ public actor ThumbnailLoader {
         self.decode = decode
     }
 
-    public func load(at url: URL, access: FileAccess, generation: Int = 0) async throws -> LoadedThumbnail {
+    public func load(
+        at url: URL, access: FileAccess, generation: Int = 0, animateMovie: Bool = false
+    ) async throws -> LoadedThumbnail {
         // AVFoundation suspends during frame extraction. Keep the serial decode and cache
         // generation guarantees even when other requests enter the actor during that await.
         while let movieTask {
@@ -46,13 +51,16 @@ public actor ThumbnailLoader {
         }
         let loaded: LoadedThumbnail
         if ImageFormat(url: url) == .mov {
-            let (cached, stamp) = try cache.lookup(at: url)
-            if let cached { return cached }
+            // Replace a cached still with a single entry accounting for all its frames.
+            func needsFrames(_ value: LoadedThumbnail) -> Bool { animateMovie && value.additionalFrames == nil }
+            let (cached, stamp) = try cache.lookup(at: url, replacingIf: needsFrames)
+            if let cached, !needsFrames(cached) { return cached }
             let task = Task {
                 defer { movieTask = nil }
-                let frame = try await MovieLoader.thumbnail(at: url)
-                cache.insert(frame, at: url, stamp: stamp, cost: frame.image.bytesPerRow * frame.image.height)
-                return frame
+                let thumbnail = try await MovieLoader.thumbnail(at: url, still: cached, animated: animateMovie)
+                let cost = thumbnail.frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+                cache.insert(thumbnail, at: url, stamp: stamp, cost: cost)
+                return thumbnail
             }
             movieTask = task
             loaded = try await task.value

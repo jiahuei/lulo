@@ -25,16 +25,20 @@ struct DecodedImageCache<Value: Sendable> {
         return value
     }
 
-    mutating func lookup(at url: URL) throws -> (value: Value?, stamp: FileStamp) {
+    mutating func lookup(
+        at url: URL, replacingIf: (Value) -> Bool = { _ in false }
+    ) throws -> (value: Value?, stamp: FileStamp) {
         let stamp: FileStamp
         do { stamp = try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
         if let index = entries.firstIndex(where: { $0.url == url }) {
             let previous = entries.remove(at: index)
-            if previous.stamp == stamp {
+            let valid = previous.stamp == stamp
+            if valid && !replacingIf(previous.value) {
                 entries.append(previous)
-                return (previous.value, stamp)
+            } else {
+                cachedBytes -= previous.cost
             }
-            cachedBytes -= previous.cost
+            if valid { return (previous.value, stamp) }
         }
         return (nil, stamp)
     }

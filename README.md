@@ -6,6 +6,7 @@ Built with native macOS controls, Lulo keeps your images front and center. No ed
 
 - **Open JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, and WebP images**.
 - **Play QuickTime movies (.mov)** with native macOS controls. Movies open paused. Press Space to play or pause.
+- **Preview movies in Gallery.** Visible thumbnails cycle through five frames without sound. Turn this off in **View > Animate Video Thumbnails**.
 - **Browse with the arrow keys** after granting access to the containing folder.
 - **See the folder at a glance** with Gallery (Command-G). Double-click a thumbnail or press Return to open the selected image or movie.
 - **Fit, zoom, and pan** with fit-to-window and 100% views, scroll zoom, and drag panning.

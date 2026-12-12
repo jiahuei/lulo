@@ -74,6 +74,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let blurred = view.submenu?.addItem(
             withTitle: "Blurred Background", action: #selector(toggleBlurredBackground), keyEquivalent: "b")
         blurred?.keyEquivalentModifierMask = [.command, .option]
+        view.submenu?.addItem(
+            withTitle: "Animate Video Thumbnails", action: #selector(toggleVideoThumbnails), keyEquivalent: "")
         menu.addItem(view)
         NSApp.mainMenu = menu
     }
@@ -94,6 +96,9 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(largerThumbnails) || menuItem.action == #selector(smallerThumbnails) {
             return viewer?.isGalleryVisible == true
         }
+        if menuItem.action == #selector(toggleVideoThumbnails) {
+            menuItem.state = viewer?.animatesVideoThumbnails == true ? .on : .off
+        }
         if menuItem.action == #selector(toggleBlurredBackground) {
             menuItem.state = viewer?.isBlurredBackground == true ? .on : .off
         }
@@ -104,6 +109,7 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func showPreview() { viewer?.showPreview() }
     @objc private func largerThumbnails() { viewer?.largerThumbnails() }
     @objc private func smallerThumbnails() { viewer?.smallerThumbnails() }
+    @objc private func toggleVideoThumbnails() { viewer?.toggleVideoThumbnails() }
     @objc private func toggleBlurredBackground() { viewer?.toggleBlurredBackground() }
     @objc private func trashImage() { viewer?.trashCurrentImage() }
     @objc private func refreshImages() { viewer?.refreshImages() }

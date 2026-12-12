@@ -927,6 +927,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 extension ViewerController {
     var isGalleryVisible: Bool { galleryVisible }
     var selectedGalleryLayout: GalleryLayout { session.preferences.galleryLayout }
+    var animatesVideoThumbnails: Bool { session.preferences.animateVideoThumbnails }
     var isBlurredBackground: Bool { session.preferences.blurredBackground }
 
     @objc func showRows() { chooseLayout(.rows) }
@@ -963,6 +964,12 @@ extension ViewerController {
         session.preferences.save(to: .standard)
         updateStatus()
     }
+    func toggleVideoThumbnails() {
+        session.preferences.animateVideoThumbnails.toggle()
+        session.preferences.save(to: .standard)
+        updateStatus()
+    }
+
     @objc func toggleBlurredBackground() {
         session.preferences.blurredBackground.toggle()
         session.preferences.save(to: .standard)
@@ -1067,6 +1074,10 @@ extension ViewerController {
         manualRefresh = false
         updateRefreshAnimation()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { gallery.updateMovieAnimations() }
+    func windowDidResignKey(_ notification: Notification) { gallery.updateMovieAnimations() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { gallery.updateMovieAnimations() }
 
     func windowDidResize(_ notification: Notification) { updatePresentationControls() }
 

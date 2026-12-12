@@ -1,6 +1,7 @@
 import AppKit
 import LuloCore
 import LuloImaging
+import QuartzCore
 
 @MainActor
 final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDelegate {
@@ -26,6 +27,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
     private var fullPreview = false
+    private var animateVideoThumbnails = false
+    private var movieTiles: [URL: NSImageView] = [:]
+    private var movieAnimations: [URL: Task<Void, Never>] = [:]
     var selectionChanged: ((URL) -> Void)?
     var openSelection: (() -> Void)?
     var clearFilters: (() -> Void)?
@@ -34,6 +38,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     init(loader: ThumbnailLoader = ThumbnailLoader()) {
         self.loader = loader
         super.init(frame: .zero)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateMovieAnimations(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         collection.collectionViewLayout = collectionLayout
         collection.register(GalleryItem.self, forItemWithIdentifier: .init("Thumbnail"))
         collection.dataSource = self
@@ -167,6 +174,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         entries: [ImageEntry], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int,
         preferences: Preferences, totalCount: Int, filterSummary: String
     ) {
+        animateVideoThumbnails = preferences.animateVideoThumbnails
         self.folderAccess = folderAccess
         self.fileAccess = fileAccess
         let mode = preferences.galleryLayout
@@ -225,6 +233,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         if self.selectedURL != selectedURL || refreshed {
             self.selectedURL = selectedURL
             fullPreview = false
+            posterImage.layer?.removeAnimation(forKey: "movieFrame")
             posterImage.image = nil
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
             exposure.stringValue = ""
@@ -237,6 +246,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         needsLayout = true
         layoutSubtreeIfNeeded()
         if changed || layoutChanged || selectionChanged { scrollSelectionIntoView() }
+        updateMovieAnimations()
     }
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
@@ -244,6 +254,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         fullPreview = details != nil
         posterImage.image = NSImage(cgImage: image, size: .zero)
         posterImage.setAccessibilityLabel(caption.stringValue)
+        updateMovieAnimations()
         needsLayout = true
         if let details {
             let fields = details.groups.first(where: { $0.name == "Exposure" })?.fields ?? []
@@ -281,6 +292,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.aspectRatios = []
         collectionLayout.invalidateLayout()
         selectedURL = nil
+        posterImage.layer?.removeAnimation(forKey: "movieFrame")
         posterImage.image = nil
         collection.reloadData()
         folderAccess = nil
@@ -288,7 +300,61 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     private func cancelVisibleThumbnails() {
+        for task in movieAnimations.values { task.cancel() }
+        movieAnimations.removeAll()
+        movieTiles.removeAll()
         for item in collection.visibleItems() { (item as? GalleryItem)?.cancelThumbnail() }
+    }
+
+    // A movie can be visible in both the grid and the poster. Share a single loop so they stay in sync.
+    @objc func updateMovieAnimations(_ notification: Notification? = nil) {
+        var wanted = Set<URL>()
+        if animateVideoThumbnails, !isHidden, window?.isKeyWindow == true,
+            window?.occlusionState.contains(.visible) == true,
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        {
+            wanted = Set(movieTiles.keys)
+            if !poster.isHidden, posterImage.image != nil, let selectedURL, ImageFormat(url: selectedURL) == .mov {
+                wanted.insert(selectedURL)
+            }
+        }
+        for url in movieAnimations.keys where !wanted.contains(url) {
+            movieAnimations.removeValue(forKey: url)?.cancel()
+        }
+        for url in wanted where movieAnimations[url] == nil {
+            guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { continue }
+            movieAnimations[url] = Task { [weak self, loader, generation] in
+                do {
+                    // Give stills priority while scrolling and stagger neighboring movies.
+                    try await Task.sleep(for: .milliseconds(Int.random(in: 200...1000)))
+                    let thumbnail = try await loader.load(
+                        at: url, access: access, generation: generation, animateMovie: true)
+                    let frames = thumbnail.frames.map { NSImage(cgImage: $0, size: .zero) }
+                    guard frames.count > 1 else { return }
+                    var index = 0
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .seconds(1))
+                        guard let self, !Task.isCancelled else { return }
+                        index = (index + 1) % frames.count
+                        self.showMovieFrame(frames[index], at: url)
+                    }
+                } catch {
+                    // Keep the original thumbnail if additional frames are unavailable.
+                }
+            }
+        }
+    }
+
+    private func showMovieFrame(_ image: NSImage, at url: URL) {
+        func crossfade(_ view: NSImageView) {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.15
+            view.layer?.add(fade, forKey: "movieFrame")
+            view.image = image
+        }
+        if let tile = movieTiles[url] { crossfade(tile) }
+        if selectedURL == url, !poster.isHidden, posterImage.image != nil { crossfade(posterImage) }
     }
 
     private func navigate(_ key: UInt16) {
@@ -326,13 +392,24 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let url = entries[indexPath.item].url
         guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { return }
         (item as? GalleryItem)?.presentation = presentation
-        (item as? GalleryItem)?.loadThumbnail(loader: loader, access: access, generation: generation)
+        (item as? GalleryItem)?.loadThumbnail(loader: loader, access: access, generation: generation) {
+            [weak self] tile in
+            self?.movieTiles[url] = tile
+            self?.updateMovieAnimations()
+        }
     }
 
     func collectionView(
         _ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem,
         forRepresentedObjectAt indexPath: IndexPath
-    ) { (item as? GalleryItem)?.cancelThumbnail() }
+    ) {
+        guard let item = item as? GalleryItem else { return }
+        item.cancelThumbnail()
+        if let url = item.url, let tile = movieTiles[url], tile === item.imageView {
+            movieTiles[url] = nil
+            updateMovieAnimations()
+        }
+    }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         guard let path = indexPaths.first, entries.indices.contains(path.item) else { return }
@@ -398,7 +475,7 @@ private final class GalleryCollectionView: NSCollectionView {
 private final class GalleryItem: NSCollectionViewItem {
     private let preview = GalleryThumbnailView()
     private let filename = NSTextField(labelWithString: "")
-    private var url: URL?
+    private(set) var url: URL?
     private var task: Task<Void, Never>?
     var presentation = GalleryLayout.rows { didSet { preview.presentation = presentation } }
     override var isSelected: Bool { didSet { preview.selected = isSelected } }
@@ -422,7 +499,9 @@ private final class GalleryItem: NSCollectionViewItem {
         view.toolTip = preview.filename
         preview.selected = isSelected
     }
-    func loadThumbnail(loader: ThumbnailLoader, access: FileAccess, generation: Int) {
+    func loadThumbnail(
+        loader: ThumbnailLoader, access: FileAccess, generation: Int, movieReady: @escaping (NSImageView) -> Void
+    ) {
         cancelThumbnail()
         guard let url else { return }
         task = Task { [weak self] in
@@ -430,6 +509,10 @@ private final class GalleryItem: NSCollectionViewItem {
                 let loaded = try await loader.load(at: url, access: access, generation: generation)
                 guard !Task.isCancelled, let self, self.url == url else { return }
                 self.preview.image = NSImage(cgImage: loaded.image, size: .zero)
+                if self.preview.isMovie {
+                    self.preview.wantsLayer = true
+                    movieReady(self.preview)
+                }
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled, let self, self.url == url else { return }
                 self.preview.failed = true
@@ -440,6 +523,7 @@ private final class GalleryItem: NSCollectionViewItem {
     func cancelThumbnail() {
         task?.cancel()
         task = nil
+        preview.layer?.removeAnimation(forKey: "movieFrame")
         preview.image = nil
         preview.failed = false
     }

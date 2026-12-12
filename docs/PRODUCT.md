@@ -14,7 +14,11 @@ Left/right arrows on the image or movie, toolbar navigation buttons, and Command
 
 Finder and File > Open accept local, self-contained MOV files with video tracks that macOS can play. Movies open paused in the same window. Use Space to play or pause and the native controls to seek or change the volume. Closing the window pauses playback. Changing files, entering Gallery or refreshing detaches the current player. Opening the movie again starts at the beginning. If macOS cannot play a file, the viewer shows an error and navigation remains available.
 
-Movies use the same folder permission, discovery, refresh, sort and filter rules as images. They count as unrated and use file creation time for Time Taken. Gallery marks movie thumbnails with a MOV badge. Both layouts, the Preview poster and Blurred Background use a frame near the beginning, with the track transform applied and the output bounded to 320 by 320 pixels. The full-resolution image cache and image prefetch skip movies. Image zoom, metadata and Move to Trash are unavailable for movies. Returning to an image restores the previous sidebar preference.
+Movies use the same folder permission, discovery, refresh, sort and filter rules as images. They count as unrated and use file creation time for Time Taken. Gallery marks movie thumbnails with a MOV badge. The full-resolution image cache and image prefetch skip movies. Image zoom, metadata and Move to Trash are unavailable for movies. Returning to an image restores the previous sidebar preference.
+
+**View > Animate Video Thumbnails** is enabled by default and saved across launches. In both Gallery layouts, visible movie tiles cycle automatically through frames from 10%, 30%, 50%, 70% and 90% of the movie. The selected Preview poster shares its tile’s sequence. Each movie starts after a short staggered delay, then advances once a second with a 150 ms crossfade. Gallery uses still frames without audio or a player. Switching off the setting, enabling Reduce Motion or deactivating the window stops the animation. Hidden tiles stop unless their movie remains visible in the poster.
+
+The first frame also supplies the static thumbnail and Blurred Background. If the duration or first sample is unavailable, Lulo tries the beginning of the movie. Missing later samples are skipped. AVFoundation applies the track transform and limits each frame to 320 by 320 pixels. The thumbnail cache counts a movie as one entry and charges every retained frame against its byte budget.
 
 ## Refreshing files
 
