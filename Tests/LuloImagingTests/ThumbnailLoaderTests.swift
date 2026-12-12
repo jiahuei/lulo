@@ -264,11 +264,11 @@ func cancelledQueuedThumbnailSkipsDecode() async throws {
     let queuedSignal = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 1024 * 1024, maxConcurrentDecodes: 1,
-        onWait: { queuedSignal.continuation.yield() }
-    ) { url in
-        gate.enter(url)
-        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
-    }
+        onWait: { queuedSignal.continuation.yield() },
+        decode: { url in
+            gate.enter(url)
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
     var starts = gate.starts.makeAsyncIterator()
     var queuedEvents = queuedSignal.stream.makeAsyncIterator()
     let first = Task { try await loader.load(at: urls[0], access: FileAccess(url: folder)) }
@@ -324,11 +324,11 @@ func inFlightThumbnailCoalescing() async throws {
     let waitSignal = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 1024 * 1024, maxConcurrentDecodes: 2,
-        onWait: { waitSignal.continuation.yield() }
-    ) { url in
-        gate.enter(url) { $0 == 1 }
-        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
-    }
+        onWait: { waitSignal.continuation.yield() },
+        decode: { url in
+            gate.enter(url) { $0 == 1 }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
     let access = FileAccess(url: folder)
     var starts = gate.starts.makeAsyncIterator()
     var waitEvents = waitSignal.stream.makeAsyncIterator()
@@ -368,11 +368,11 @@ func queuedThumbnailRevalidatesAfterFileChange() async throws {
     let queuedSignal = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 1024 * 1024, maxConcurrentDecodes: 1,
-        onWait: { queuedSignal.continuation.yield() }
-    ) { url in
-        gate.enter(url) { $0 == 1 }
-        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
-    }
+        onWait: { queuedSignal.continuation.yield() },
+        decode: { url in
+            gate.enter(url) { $0 == 1 }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
     let access = FileAccess(url: folder)
     var starts = gate.starts.makeAsyncIterator()
     var queuedEvents = queuedSignal.stream.makeAsyncIterator()
