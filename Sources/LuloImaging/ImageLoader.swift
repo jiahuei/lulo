@@ -75,15 +75,20 @@ public enum ImageLoader {
 
     public typealias FolderContents = (images: [ImageEntry], folders: [URL])
 
+    /// Reads a folder's images and immediate subfolders.
+    /// `onListing` receives every file before its metadata is read, because reading metadata takes most of the time.
     public static func contents(
-        of folder: URL, isCancelled: @Sendable () -> Bool = { false }
+        of folder: URL, isCancelled: @Sendable () -> Bool = { false },
+        onListing: (FolderContents) -> Void = { _ in }
     ) throws -> FolderContents {
-        try contents(of: folder, isCancelled: isCancelled, readEntry: { try details(at: $0).entry })
+        try contents(
+            of: folder, isCancelled: isCancelled, onListing: onListing, readEntry: { try details(at: $0).entry })
     }
 
     // The metadata-read boundary allows deterministic cancellation tests without timing Image I/O.
     static func contents(
-        of folder: URL, isCancelled: @Sendable () -> Bool, readEntry: @Sendable (URL) throws -> ImageEntry
+        of folder: URL, isCancelled: @Sendable () -> Bool, onListing: (FolderContents) -> Void = { _ in },
+        readEntry: @Sendable (URL) throws -> ImageEntry
     ) throws -> FolderContents {
         func checkCancellation() throws {
             if isCancelled() { throw CancellationError() }
@@ -106,21 +111,26 @@ public enum ImageLoader {
             if directory && values.isPackage != true {
                 folders.append(url)
             } else if values.isRegularFile == true, let format = ImageFormat(url: url) {
-                images.append(ImageEntry(url: url, format: format, createdAt: values.creationDate))
+                images.append(
+                    ImageEntry(url: url, format: format, createdAt: values.creationDate, metadataPending: true))
             }
         }
-        // Reading metadata takes most of the scan time, and Gallery waits for the whole scan.
-        // Read files in parallel. Each iteration writes only its own element, so the writes need no lock.
+        folders.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        onListing((images, folders))
+        // Reading metadata takes most of the scan time, so read files in parallel.
+        // Each iteration writes only its own element, so the writes need no lock.
         images.withUnsafeMutableBufferPointer { buffer in
             nonisolated(unsafe) let entries = buffer
             DispatchQueue.concurrentPerform(iterations: entries.count) { index in
+                guard !isCancelled() else { return }
+                let listed = entries[index]
                 // Unreadable images keep their basic entry so one bad file does not block the folder.
-                guard !isCancelled(), let entry = try? readEntry(entries[index].url) else { return }
-                entries[index] = entry
+                entries[index] =
+                    (try? readEntry(listed.url))
+                    ?? ImageEntry(url: listed.url, format: listed.format, createdAt: listed.createdAt)
             }
         }
         try checkCancellation()
-        folders.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
         return (images, folders)
     }
 

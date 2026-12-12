@@ -41,6 +41,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
     private var fullPreview = false
+    private var readingDetails = false
     /// The poster shows the system folder icon instead of an image preview.
     private var posterShowsFolder = false
     /// The largest side of the folder icon in the Preview poster, in points.
@@ -194,7 +195,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     func update(
         images: [ImageEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
         generation: Int,
-        preferences: Preferences, totalCount: Int, readingFolder: Bool, filterSummary: String
+        preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
         let entries = folders.map(GalleryEntry.init(folder:)) + images.map(GalleryEntry.init(image:))
         self.folderAccess = folderAccess
@@ -204,6 +205,14 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let refreshed = self.generation != generation
         let changed = self.entries != entries || refreshed
         let layoutChanged = mode != presentation || size != targetSize
+        let reordered = refreshed || (changed && self.entries.map(\.url) != entries.map(\.url))
+        // Metadata arrives after the tiles. If the user has scrolled away from the selection, keep their place.
+        let keepsScrollPosition =
+            self.readingDetails && !readingDetails
+            && !collection.selectionIndexPaths.contains {
+                collectionLayout.layoutAttributesForItem(at: $0)?.frame.intersects(collection.visibleRect) == true
+            }
+        self.readingDetails = readingDetails
         presentation = mode
         targetSize = size
         collectionLayout.presentation = mode
@@ -216,12 +225,16 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         if changed || layoutChanged {
             self.entries = entries
             self.generation = generation
-            if changed {
+            if reordered {
                 cancelVisibleThumbnails()
                 collection.reloadData()
             } else {
-                // A layout change reuses cells and their already decoded thumbnails.
-                for item in collection.visibleItems() { (item as? GalleryItem)?.presentation = mode }
+                // New metadata or a layout change reuses cells and their already decoded thumbnails.
+                for item in collection.visibleItems() {
+                    guard let item = item as? GalleryItem, let path = collection.indexPath(for: item) else { continue }
+                    item.presentation = mode
+                    item.showRating(of: entries[path.item])
+                }
             }
             collectionLayout.invalidateLayout()
         }
@@ -232,11 +245,16 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let number =
             folders.isEmpty
             ? imageCount : "\(folders.count) \(folders.count == 1 ? "folder" : "folders"), " + imageCount
-        count.stringValue =
-            mode == .rows
-            ? number
-            : number + (images.count == totalCount ? "" : " shown") + ", sorted by "
+        // Until the metadata arrives, the order and filter results are not final.
+        if mode == .rows {
+            count.stringValue = readingDetails ? "Reading details…" : number
+        } else if readingDetails {
+            count.stringValue = number + ", reading details…"
+        } else {
+            count.stringValue =
+                number + (images.count == totalCount ? "" : " shown") + ", sorted by "
                 + preferences.sort.rawValue.lowercased()
+        }
         count.textColor = preferences.blurredBackground ? Theme.textPrimary : Theme.textSecondary
         exposure.textColor = count.textColor
         if entries.isEmpty {
@@ -278,7 +296,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         if selectionChanged { collection.selectionIndexPaths = paths }
         needsLayout = true
         layoutSubtreeIfNeeded()
-        if changed || layoutChanged || selectionChanged { scrollSelectionIntoView() }
+        if (changed || layoutChanged || selectionChanged) && !keepsScrollPosition { scrollSelectionIntoView() }
     }
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
@@ -321,6 +339,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     func clear() {
         cancelVisibleThumbnails()
         entries = []
+        readingDetails = false
         collectionLayout.aspectRatios = []
         collectionLayout.invalidateLayout()
         selectedURL = nil
@@ -380,6 +399,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         guard let url = entries[indexPath.item].image?.url else { return }
         guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { return }
         (item as? GalleryItem)?.presentation = presentation
+        (item as? GalleryItem)?.showRating(of: entries[indexPath.item])
         (item as? GalleryItem)?.loadThumbnail(loader: loader, access: access, generation: generation)
     }
 
@@ -469,13 +489,16 @@ private final class GalleryItem: NSCollectionViewItem {
         url = entry.url
         self.presentation = presentation
         preview.isFolder = entry.image == nil
-        preview.rating = entry.image?.rating
         preview.filename = entry.url.lastPathComponent
         filename.stringValue = preview.filename
-        let ratingDescription = entry.image?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
-        preview.setAccessibilityLabel(preview.filename + (preview.isFolder ? ", folder" : ratingDescription))
+        showRating(of: entry)
         view.toolTip = preview.filename
         preview.selected = isSelected
+    }
+    func showRating(of entry: GalleryEntry) {
+        preview.rating = entry.image?.rating
+        let ratingDescription = entry.image?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
+        preview.setAccessibilityLabel(preview.filename + (preview.isFolder ? ", folder" : ratingDescription))
     }
     func loadThumbnail(loader: ThumbnailLoader, access: FileAccess, generation: Int) {
         cancelThumbnail()

@@ -66,6 +66,18 @@ enum BenchmarkNavigation {
             guard try ImageLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
         }
         #if !BASELINE
+            // Gallery can show tiles once the files are listed, before the metadata reads finish.
+            var listings: [Double] = []
+            for _ in 0..<3 {
+                let start = ContinuousClock.now
+                _ = try ImageLoader.contents(
+                    of: folder,
+                    onListing: { _ in
+                        let elapsed = start.duration(to: .now).components
+                        listings.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+                    })
+            }
+            print("folder_listing_1000_entries: milliseconds=\(listings); median=\(listings.sorted()[1])")
             try measure("folder_cancel_after_20_ms", count: 3) {
                 let deadline = ContinuousClock.now + .milliseconds(20)
                 do {
