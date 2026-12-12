@@ -18,6 +18,7 @@ public enum MovieLoader {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let duration = try? await asset.load(.duration)
+        try Task.checkCancellation()
         let times = duration.map(sampleTimes) ?? []
         var thumbnail: LoadedThumbnail
         if let still {
@@ -25,16 +26,19 @@ public enum MovieLoader {
         } else if let first = times.first, let frame = try? await generator.image(at: first) {
             thumbnail = LoadedThumbnail(image: frame.image)
         } else {
+            try Task.checkCancellation()
             let frame = try await generator.image(at: .zero)
             thumbnail = LoadedThumbnail(image: frame.image)
         }
         if animated {
             var frames: [CGImage] = []
             for time in times.dropFirst() {
+                try Task.checkCancellation()
                 if let frame = try? await generator.image(at: time) { frames.append(frame.image) }
             }
             thumbnail.additionalFrames = frames
         }
+        try Task.checkCancellation()
         return thumbnail
     }
 

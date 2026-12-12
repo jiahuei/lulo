@@ -25,20 +25,16 @@ struct DecodedImageCache<Value: Sendable> {
         return value
     }
 
-    mutating func lookup(
-        at url: URL, replacingIf: (Value) -> Bool = { _ in false }
-    ) throws -> (value: Value?, stamp: FileStamp) {
+    mutating func lookup(at url: URL) throws -> (value: Value?, stamp: FileStamp) {
         let stamp: FileStamp
         do { stamp = try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
         if let index = entries.firstIndex(where: { $0.url == url }) {
             let previous = entries.remove(at: index)
-            let valid = previous.stamp == stamp
-            if valid && !replacingIf(previous.value) {
+            if previous.stamp == stamp {
                 entries.append(previous)
-            } else {
-                cachedBytes -= previous.cost
+                return (previous.value, stamp)
             }
-            if valid { return (previous.value, stamp) }
+            cachedBytes -= previous.cost
         }
         return (nil, stamp)
     }
@@ -46,6 +42,9 @@ struct DecodedImageCache<Value: Sendable> {
     mutating func insert(_ value: Value, at url: URL, stamp: FileStamp, cost: Int) {
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
         if countLimit > 0 && cost <= byteLimit {
+            if let index = entries.firstIndex(where: { $0.url == url }) {
+                cachedBytes -= entries.remove(at: index).cost
+            }
             while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
                 cachedBytes -= entries.removeFirst().cost
             }
@@ -62,7 +61,13 @@ struct DecodedImageCache<Value: Sendable> {
     }
 }
 
-struct FileStamp: Equatable {
+public struct FileStamp: Equatable, Sendable {
+    /// Read a fresh version away from the main actor, keeping the grant for the duration of the read.
+    public static func read(at url: URL, access: FileAccess) async -> Self? {
+        defer { withExtendedLifetime(access) {} }
+        return try? Self(url: url)
+    }
+
     let modified: Date?
     let size: UInt64?
     let fileNumber: UInt64?

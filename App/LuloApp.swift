@@ -59,6 +59,9 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.submenu = NSMenu(title: "View")
         view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshImages), keyEquivalent: "r")
         view.submenu?.addItem(withTitle: "Toggle Gallery", action: #selector(toggleGallery), keyEquivalent: "g")
+        view.submenu?.addItem(
+            withTitle: "Parent Folder", action: #selector(openParentFolder),
+            keyEquivalent: "\u{F700}")
         view.submenu?.addItem(withTitle: "Previous File", action: #selector(previousImage), keyEquivalent: "[")
         view.submenu?.addItem(withTitle: "Next File", action: #selector(nextImage), keyEquivalent: "]")
         view.submenu?.addItem(withTitle: "Toggle Metadata", action: #selector(toggleMetadata), keyEquivalent: "i")
@@ -87,8 +90,13 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
+        if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
         if menuItem.action == #selector(trashImage) { return viewer?.canTrashCurrentImage == true }
         if menuItem.action == #selector(refreshImages) { return viewer?.canRefresh == true }
+        // In Gallery, these commands step through folders as well as images.
+        let item = viewer?.isGalleryVisible == true ? "Item" : "File"
+        if menuItem.action == #selector(previousImage) { menuItem.title = "Previous \(item)" }
+        if menuItem.action == #selector(nextImage) { menuItem.title = "Next \(item)" }
         if menuItem.action == #selector(showRows) || menuItem.action == #selector(showPreview) {
             let selected = menuItem.action == #selector(showRows) ? GalleryLayout.rows : .preview
             menuItem.state = viewer?.isGalleryVisible == true && viewer?.selectedGalleryLayout == selected ? .on : .off
@@ -114,6 +122,7 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func trashImage() { viewer?.trashCurrentImage() }
     @objc private func refreshImages() { viewer?.refreshImages() }
     @objc private func allowFolder() { viewer?.allowFolderNavigation() }
+    @objc private func openParentFolder() { viewer?.openParentFolder() }
     @objc private func previousImage() { viewer?.previousImage() }
     @objc private func nextImage() { viewer?.nextImage() }
     @objc private func toggleMetadata() { viewer?.toggleSidebar() }

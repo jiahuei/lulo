@@ -6,19 +6,42 @@ import LuloImaging
 @MainActor
 final class MovieView: AVPlayerView {
     var navigate: ((Int) -> Void)?
-    private var access: FileAccess?
+    private var source: (url: URL, stamp: FileStamp?, access: FileAccess)?
     private var statusObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isHidden = true
+        controlsStyle = .floating
+        videoGravity = .resizeAspect
+        showsSharingServiceButton = false
+        allowsPictureInPicturePlayback = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    var isActive: Bool { player != nil }
+
+    func pausePlayback() { player?.pause() }
+
+    func isUnchanged(at url: URL?) async -> Bool {
+        guard let source, source.url == url, let stamp = source.stamp else { return false }
+        let current = await FileStamp.read(at: source.url, access: source.access)
+        return stamp == current
+    }
 
     func prepare(
         at url: URL, access: FileAccess, ready: @escaping @MainActor () -> Void,
         failed: @escaping @MainActor () -> Void
-    ) {
+    ) async {
+        let stamp = await FileStamp.read(at: url, access: access)
+        guard !Task.isCancelled else { return }
         guard let asset = try? MovieLoader.asset(at: url) else {
             failed()
             return
         }
-        self.access = access
+        source = (url, stamp, access)
         let item = AVPlayerItem(asset: asset)
         // Both notifications can arrive after navigation, even for a previous open of the same URL.
         let update = { @MainActor [weak self, weak item] (playbackFailed: Bool) in
@@ -52,7 +75,7 @@ final class MovieView: AVPlayerView {
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
-        access = nil
+        source = nil
         isHidden = true
     }
 

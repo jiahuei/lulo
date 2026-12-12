@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreMedia
 import Foundation
@@ -6,17 +7,33 @@ import Testing
 
 @testable import LuloImaging
 
+private func movieFixture() throws -> URL {
+    try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+}
+
+/// Ensures playback and preview assets cannot follow external media references or open remote URLs.
+@Test
+func movieAssetRestrictions() throws {
+    let remote = try #require(URL(string: "https://example.invalid/clip.mov"))
+    #expect(throws: ImageLoadError.self) { try MovieLoader.asset(at: remote) }
+    let asset = try MovieLoader.asset(at: movieFixture())
+    #expect(asset.referenceRestrictions == .forbidAll)
+}
+
 /// Ensures discovery and thumbnail extraction preserve a rotated movie and share its bounded frame across requests.
 @Test
 func movieDiscoveryAndThumbnails() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let source = try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+    let source = try movieFixture()
     let movie = folder.appendingPathComponent("video.MOV")
     try FileManager.default.copyItem(at: source, to: movie)
     try fixture(at: folder.appendingPathComponent("photo.png"))
-    let entries = try ImageLoader.discover(in: folder)
+    let album = folder.appendingPathComponent("album.mov", isDirectory: true)
+    try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
+    let (entries, folders) = try ImageLoader.contents(of: folder)
+    #expect(folders == [album])
     #expect(Set(entries.map(\.format)) == [.mov, .png])
     let entry = try #require(entries.first { $0.url == movie })
     #expect(entry.rating == nil)
@@ -42,7 +59,7 @@ func movieThumbnailRecovery() async throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let movie = folder.appendingPathComponent("video.mov")
-    let source = try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+    let source = try movieFixture()
     let bytes = try Data(contentsOf: source)
     try bytes.write(to: movie)
     let access = FileAccess(url: movie)
@@ -70,7 +87,7 @@ func movieSampleTimes() {
 /// Ensures adding motion reuses the still, accounts for every frame and respects byte and refresh limits.
 @Test
 func movieAnimationCache() async throws {
-    let url = try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+    let url = try movieFixture()
     let access = FileAccess(url: url)
     let loader = ThumbnailLoader()
     let still = try await loader.load(at: url, access: access)
@@ -80,7 +97,20 @@ func movieAnimationCache() async throws {
     #expect(frames.count == 5)
     #expect(frames.first === still.image)
     #expect(frames.allSatisfy { $0.width < $0.height && $0.height <= 320 })
-    let cost = frames.reduce(0) { $0 + $1.bytesPerRow * $1.height }
+    // Compare rendered pixels, ignoring decoder-specific row padding and storage formats.
+    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+    let context = try #require(
+        CGContext(
+            data: nil, width: 90, height: 160, bitsPerComponent: 8, bytesPerRow: 360,
+            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let buffer = try #require(context.data)
+    let pixels = frames.map { frame in
+        context.draw(frame, in: CGRect(x: 0, y: 0, width: 90, height: 160))
+        return Data(bytes: buffer, count: context.bytesPerRow * context.height)
+    }
+    #expect(Set(pixels).count == 5)
+    let cost = animated.byteCost
+    #expect(cost == frames.reduce(0) { $0 + $1.bytesPerRow * $1.height })
     #expect(await loader.cachedBytes == cost)
     let reused = try await loader.load(at: url, access: access, animateMovie: true)
     #expect(reused.frames.last === frames.last)
@@ -89,7 +119,40 @@ func movieAnimationCache() async throws {
     #expect(await loader.cachedBytes == refreshed.image.bytesPerRow * refreshed.image.height)
 
     let small = ThumbnailLoader(byteLimit: cost - 1)
+    let poster = try await small.load(at: url, access: access)
     let uncached = try await small.load(at: url, access: access, animateMovie: true)
     #expect(uncached.frames.count == 5)
-    #expect(await small.cachedBytes == 0)
+    #expect(await small.cachedBytes == poster.byteCost)
+    let retained = try await small.load(at: url, access: access)
+    #expect(retained.image === poster.image)
+}
+
+/// Ensures cancelling an in-progress animation reaches its decoder and preserves the cached poster.
+@Test
+func cancelledMovieAnimationKeepsPoster() async throws {
+    let url = try movieFixture()
+    let access = FileAccess(url: url)
+    let started = AsyncStream<Void>.makeStream()
+    let finish = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        byteLimit: 4 * 1024 * 1024,
+        decodeMovie: { url, still, animated in
+            guard animated else { return try await MovieLoader.thumbnail(at: url, still: nil, animated: false) }
+            started.continuation.yield()
+            for await _ in finish.stream { break }
+            #expect(Task.isCancelled)
+            try Task.checkCancellation()
+            return try #require(still)
+        },
+        decode: { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) })
+    let poster = try await loader.load(at: url, access: access)
+    let request = Task { try await loader.load(at: url, access: access, animateMovie: true) }
+    for await _ in started.stream { break }
+    request.cancel()
+    finish.continuation.finish()
+    await #expect(throws: CancellationError.self) { try await request.value }
+    let retained = try await loader.load(at: url, access: access)
+    #expect(retained.image === poster.image)
+    #expect(retained.frames.count == 1)
+    #expect(await loader.cachedBytes == poster.byteCost)
 }

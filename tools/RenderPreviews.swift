@@ -150,6 +150,7 @@ enum RenderPreviews {
         else { throw PreviewError.captureFailed }
 
         let tile = GalleryThumbnailView(frame: NSRect(x: 0, y: 0, width: 160, height: 100))
+        tile.format = .png
         tile.image = NSImage(cgImage: try solidImage(width: 160, height: 100), size: .zero)
         tile.filename = "photo.png"
         tile.presentation = .rows
@@ -374,6 +375,7 @@ enum RenderPreviews {
         settle()
 
         let tile = GalleryThumbnailView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        tile.format = .png
         tile.image = NSImage(cgImage: canvas.image!, size: .zero)
         tile.presentation = .preview
         let area = NSTrackingArea(
@@ -534,6 +536,10 @@ enum RenderPreviews {
         }
         (window.attachedSheet as? NSOpenPanel)?.cancel(nil)
         settle()
+        // A grant for a different folder must be rejected and leave the image visible.
+        guard !viewer.useAuthorizedFolder(FileAccess(url: folder.deletingLastPathComponent())),
+            gallery.isHidden, !canvas.isHidden, canvas.image != nil
+        else { throw PreviewError.galleryFailed(line: #line) }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         viewer.toggleGallery()
         guard viewer.selectedGalleryLayout == .preview, layouts.selectedIndex == 0,
@@ -653,6 +659,128 @@ enum RenderPreviews {
         }
         clear.performClick(nil)
         try waitUntil { collection.numberOfItems(inSection: 0) == 81 }
+        // Folders stay navigable even when the active filters hide every image.
+        let child = folder.appendingPathComponent("Album", isDirectory: true)
+        let empty = child.appendingPathComponent("Empty", isDirectory: true)
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture, to: child.appendingPathComponent("inside.png"))
+        jpeg.performClick(nil)
+        viewer.refreshImages()
+        try waitUntil { collection.visibleItems().contains { $0.imageView?.accessibilityLabel() == "Album, folder" } }
+        // The corrupt JPEG still matches the format filter. Move left from it to the folder.
+        try key(123)
+        try key(36)
+        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 1 }
+        guard collection.visibleItems().first?.textField?.stringValue == "Empty",
+            viewer.canOpenParentFolder, !viewer.canTrashCurrentImage
+        else { throw PreviewError.galleryFailed(line: #line) }
+        viewer.showRows()
+        try key(36)
+        // The title and item count are already correct during the scan. The message confirms that it finished.
+        try waitUntil {
+            window.title == "Empty" && collection.numberOfItems(inSection: 0) == 0
+                && descendants(gallery).compactMap { $0 as? MessageView }
+                    .contains { !$0.isHidden && $0.headline == "No files remaining" }
+        }
+        viewer.openParentFolder()
+        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 1 }
+        viewer.openParentFolder()
+        try waitUntil {
+            window.title == folder.lastPathComponent && collection.numberOfItems(inSection: 0) == 2
+                && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
+        }
+        viewer.openParentFolder()
+        guard let parentPanel = window.attachedSheet as? NSOpenPanel else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        parentPanel.cancel(nil)
+        try waitUntil { window.attachedSheet == nil }
+        guard window.title == folder.lastPathComponent, collection.numberOfItems(inSection: 0) == 2 else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        // A refresh that adds the first image must keep the default folder selection.
+        try FileManager.default.createDirectory(
+            at: empty.appendingPathComponent("Nested", isDirectory: true), withIntermediateDirectories: false)
+        viewer.open(empty)
+        try waitUntil { window.title == "Empty" && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] }
+        try FileManager.default.copyItem(at: fixture, to: empty.appendingPathComponent("cover.png"))
+        viewer.refreshImages()
+        try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        viewer.open(child)
+        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 2 }
+        // Folders form their own group, so the first image starts a new row in both layouts.
+        func imagesStartNewRow() -> Bool {
+            guard let folderFrame = collection.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame,
+                let imageFrame = collection.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))?.frame
+            else { return false }
+            return imageFrame.minX == folderFrame.minX && imageFrame.minY > folderFrame.maxY
+        }
+        for layout in [GalleryLayout.preview, .rows] {
+            if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
+            try waitUntil { imagesStartNewRow() }
+        }
+        // A selected folder shows a capped folder icon, centred in the Preview poster.
+        viewer.showPreview()
+        guard
+            let folderPoster = descendants(gallery).compactMap({ $0 as? NSImageView })
+                .first(where: { !($0 is GalleryThumbnailView) }), let posterArea = folderPoster.superview
+        else { throw PreviewError.galleryFailed(line: #line) }
+        try key(123)
+        try waitUntil {
+            let frame = folderPoster.frame
+            return collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] && folderPoster.image != nil
+                && frame.width == 128 && frame.height == 128 && abs(frame.midX - posterArea.bounds.midX) < 1
+        }
+        try key(124)
+        try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
+        try key(36)
+        try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentImage }
+        // In image view, Command-Up Arrow shows the image's folder in Gallery with the image selected.
+        guard viewer.canOpenParentFolder,
+            let previous = toolbarControl(window, "Previous") as? NSButton,
+            let next = toolbarControl(window, "Next") as? NSButton,
+            previous.accessibilityLabel() == "Previous file", next.accessibilityLabel() == "Next file"
+        else { throw PreviewError.galleryFailed(line: #line) }
+        viewer.openParentFolder()
+        guard !gallery.isHidden, window.title == "Album",
+            collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)],
+            previous.accessibilityLabel() == "Previous item", next.accessibilityLabel() == "Next item"
+        else { throw PreviewError.galleryFailed(line: #line) }
+        // When a filter hides every image, Gallery highlights the folder.
+        // A refresh that adds a matching image must keep that folder selected, and Return must open it.
+        jpeg.performClick(nil)
+        guard collection.numberOfItems(inSection: 0) == 1 else { throw PreviewError.galleryFailed(line: #line) }
+        try Data().write(to: child.appendingPathComponent("added.jpg"))
+        viewer.refreshImages()
+        try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        try key(36)
+        try waitUntil { window.title == "Empty" && collection.numberOfItems(inSection: 0) == 1 }
+        viewer.openParentFolder()
+        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 2 }
+        // Previous and Next cross between the folder and the images, and wrap at both ends.
+        jpeg.performClick(nil)
+        guard collection.numberOfItems(inSection: 0) == 3,
+            collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
+        else { throw PreviewError.galleryFailed(line: #line) }
+        for (button, index) in [(next, 1), (next, 2), (next, 0), (previous, 2), (previous, 1), (previous, 0)] {
+            button.performClick(nil)
+            guard collection.selectionIndexPaths == [IndexPath(item: index, section: 0)] else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+        }
+        // Deleting the selected folder moves the selection to an image.
+        try FileManager.default.removeItem(at: empty)
+        viewer.refreshImages()
+        try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
+        guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
         // A new explicit open must close the gallery and discard its old cells and thumbnail requests.
         viewer.open(fixture)
         try waitUntil { gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent }
@@ -672,10 +800,9 @@ enum RenderPreviews {
         let broken = folder.appendingPathComponent("c.mov")
         let source = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov")
         try FileManager.default.copyItem(at: source, to: movie)
-        try FileManager.default.copyItem(at: fixture, to: photo)
         try Data("invalid".utf8).write(to: broken)
         Preferences().save(to: .standard)
-        let viewer = ViewerController(automaticallyRefresh: false)
+        let viewer = ViewerController()
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
             let view = descendants(root).compactMap({ $0 as? MovieView }).first,
@@ -692,16 +819,42 @@ enum RenderPreviews {
             guard ready() else { throw PreviewError.movieFailed(line: line) }
         }
 
+        func hasStatus(_ text: String) -> Bool {
+            descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
+        }
+
         viewer.open(movie)
         try waitUntil { !view.isHidden && window.attachedSheet == nil }
-        guard let player = view.player, player.currentItem?.status == .readyToPlay, player.rate == 0,
+        guard let player = view.player, let item = player.currentItem, item.status == .readyToPlay, player.rate == 0,
             canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentImage
         else { throw PreviewError.movieFailed(line: #line) }
         player.play()
         try waitUntil { player.currentTime().seconds > 0 }
+        let position = player.currentTime().seconds
+        viewer.nextImage()
+        viewer.previousImage()
+        guard view.player?.currentItem === item, player.currentTime().seconds >= position else {
+            throw PreviewError.movieFailed(line: #line)
+        }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
+        try waitUntil { hasStatus("1 of 2") }
+        try FileManager.default.copyItem(at: fixture, to: photo)
+        try waitUntil { hasStatus("1 of 3") }
+        // The short fixture can finish before a coalesced folder event reaches the viewer.
+        guard view.player?.currentItem === item, player.currentTime().seconds >= position else {
+            throw PreviewError.movieFailed(line: #line)
+        }
+        try Data(contentsOf: source).write(to: movie, options: .atomic)
+        try waitUntil { !view.isHidden && view.player?.currentItem !== item }
+        guard let replacement = view.player, replacement.rate == 0 else {
+            throw PreviewError.movieFailed(line: #line)
+        }
+        viewer.refreshImages()
+        try waitUntil { !view.isHidden && view.player !== replacement }
+        guard let refreshed = view.player, refreshed.rate == 0 else { throw PreviewError.movieFailed(line: #line) }
+
         viewer.toggleGallery()
-        guard view.isHidden, player.currentItem == nil else { throw PreviewError.movieFailed(line: #line) }
+        guard view.isHidden, refreshed.currentItem == nil else { throw PreviewError.movieFailed(line: #line) }
         try waitUntil {
             collection.numberOfItems(inSection: 0) == 3
                 && collection.visibleItems().contains {
@@ -734,7 +887,10 @@ enum RenderPreviews {
         else { throw PreviewError.movieFailed(line: #line) }
         viewer.showRows()
         viewer.toggleVideoThumbnails()
-        try waitUntil { movieTile()?.image != nil }
+        try waitUntil {
+            guard let tile = movieTile(), tile.image != nil else { return false }
+            return abs(tile.bounds.width / tile.bounds.height - 9.0 / 16.0) < 0.01
+        }
         let before = movieTile()?.image
         if reduceMotion {
             RunLoop.current.run(until: Date().addingTimeInterval(2.5))
@@ -750,6 +906,8 @@ enum RenderPreviews {
         }
         viewer.toggleGallery()
         try waitUntil { !view.isHidden }
+
+        // A broken movie must leave the neighboring photo navigable.
         viewer.nextImage()
         try waitUntil { !canvas.isLoading && canvas.image != nil && window.title == photo.lastPathComponent }
         guard view.player == nil, !canvas.isHidden, viewer.imageControlsEnabled, viewer.canTrashCurrentImage
@@ -763,6 +921,7 @@ enum RenderPreviews {
         guard window.title == photo.lastPathComponent, view.isHidden, view.player == nil,
             try Data(contentsOf: movie) == Data(contentsOf: source)
         else { throw PreviewError.movieFailed(line: #line) }
+        print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
     }
 
     /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.
@@ -1118,9 +1277,9 @@ enum RenderPreviews {
             choices.buttons[original].performClick(nil)
         }
         let choices = buttons.filter { $0.action == fiveStars.action }
-        let formatChoices = buttons.filter { ImageFormat(rawValue: $0.title) != nil }
-        guard Set(formatChoices.map(\.title)) == Set(ImageFormat.allCases.map(\.rawValue)),
-            choices.count == 6 + ImageFormat.allCases.count, choices.allSatisfy({ $0.state == .off })
+        let formatChoices = buttons.filter { MediaFormat(rawValue: $0.title) != nil }
+        guard Set(formatChoices.map(\.title)) == Set(MediaFormat.allCases.map(\.rawValue)),
+            choices.count == 6 + MediaFormat.allCases.count, choices.allSatisfy({ $0.state == .off })
         else {
             throw PreviewError.filterDidNotClear
         }
@@ -1427,8 +1586,8 @@ enum RenderPreviews {
         let gate = ScanCheckpointGate()
         let viewer = ViewerController { folder, isCancelled in
             defer { gate.finish() }
-            return try ImageLoader.discover(
-                in: folder,
+            return try ImageLoader.contents(
+                of: folder,
                 isCancelled: {
                     gate.checkpoint()
                     return isCancelled()
@@ -1462,7 +1621,7 @@ enum RenderPreviews {
             retainedGrant = grant
             viewer.useAuthorizedFolder(grant)
         }
-        // The third checkpoint follows the first metadata read. No sleeps or disk-speed assumptions.
+        // The gate holds the scan once its metadata reads start. No sleeps or disk-speed assumptions.
         try waitUntil("scan checkpoint") { gate.state.paused }
         autoreleasepool { viewer.open(newImage) }
         try waitUntil("new image while scan is blocked") {
@@ -1471,11 +1630,11 @@ enum RenderPreviews {
         guard retainedGrant != nil else { throw PreviewError.navigationFailed }
         gate.release()
         try waitUntil("scan exit and grant release") { gate.state.finished && retainedGrant == nil }
-        guard gate.state.checks == 3, !gate.state.timedOut, window.title == "new.png",
+        guard !gate.state.timedOut, window.title == "new.png",
             descendants(content).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == "1 of 1" })
         else { throw PreviewError.navigationFailed }
         print(
-            "Verified an active scan stops after one metadata read, preserves the new session, and releases its grant.")
+            "Verified a cancelled scan exits, preserves the new session, and releases its grant.")
     }
 
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
@@ -1488,9 +1647,9 @@ enum RenderPreviews {
         try FileManager.default.copyItem(at: fixture, to: imageURL)
         let gate = ScanCheckpointGate()
         let viewer = ViewerController(
-            discoverImages: { folder, isCancelled in
-                try ImageLoader.discover(
-                    in: folder,
+            discoverContents: { folder, isCancelled in
+                try ImageLoader.contents(
+                    of: folder,
                     isCancelled: {
                         gate.checkpoint()
                         return isCancelled()
@@ -1778,6 +1937,12 @@ enum RenderPreviews {
         guard collection.numberOfItems(inSection: 0) == 2 else { throw PreviewError.refreshFailed(line: #line) }
         try FileManager.default.removeItem(at: first)
         try waitUntil { collection.numberOfItems(inSection: 0) == 1 }
+        // Adding or removing a child folder refreshes Gallery without a manual refresh.
+        let album = folder.appendingPathComponent("Album", isDirectory: true)
+        try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
+        try waitUntil { collection.visibleItems().contains { $0.imageView?.accessibilityLabel() == "Album, folder" } }
+        try FileManager.default.removeItem(at: album)
+        try waitUntil { collection.numberOfItems(inSection: 0) == 1 }
         viewer.toggleGallery()
         try waitUntil { window.title == "c.png" && !canvas.isLoading && canvas.image != nil && hasLabel("★ 4") }
         // A new session must stop observing the previous folder and reject already queued callbacks.
@@ -1905,7 +2070,8 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         checks += 1
-        guard checks == 3 else { return }
+        // Metadata reads run in parallel, so hold every later check, not only the third.
+        guard checks >= 3 else { return }
         paused = true
         let deadline = Date().addingTimeInterval(15)
         while !released {

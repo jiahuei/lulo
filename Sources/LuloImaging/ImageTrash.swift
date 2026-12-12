@@ -6,10 +6,9 @@ public actor ImageTrash {
 
     public func move(at url: URL, access: FileAccess) throws -> URL? {
         defer { withExtendedLifetime(access) {} }
-        let authorized = access.url.standardizedFileURL
         guard
-            authorized == url.standardizedFileURL
-                || authorized == url.deletingLastPathComponent().standardizedFileURL
+            access.url.hasSamePath(as: url)
+                || access.url.hasSamePath(as: url.deletingLastPathComponent())
         else { throw CocoaError(.fileWriteNoPermission) }
         _ = try ImageLoader.validateStillImage(url)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])

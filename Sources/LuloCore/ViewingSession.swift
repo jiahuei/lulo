@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ImageFormat: String, CaseIterable, Sendable {
+public enum MediaFormat: String, CaseIterable, Sendable {
     case jpeg = "JPEG"
     case png = "PNG"
     case heif = "HEIF"
@@ -8,6 +8,8 @@ public enum ImageFormat: String, CaseIterable, Sendable {
     case jpegXL = "JPEG XL"
     case webP = "WebP"
     case mov = "MOV"
+
+    public var isMovie: Bool { self == .mov }
 
     public init?(url: URL) {
         switch url.pathExtension.lowercased() {
@@ -25,14 +27,14 @@ public enum ImageFormat: String, CaseIterable, Sendable {
 
 public struct ImageEntry: Equatable, Sendable {
     public let url: URL
-    public let format: ImageFormat
+    public let format: MediaFormat
     public let capturedAt: Date?
     public let createdAt: Date?
     public let rating: Int?
     public let pixelSize: CGSize?
 
     public init(
-        url: URL, format: ImageFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
+        url: URL, format: MediaFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
         rating: Int? = nil, pixelSize: CGSize? = nil
     ) {
         self.url = url
@@ -99,11 +101,11 @@ public struct Preferences: Equatable, Sendable {
 /// Checked values in each group; an empty set leaves that group unrestricted.
 public struct ImageFilter: Equatable, Sendable {
     public var ratings: Set<Int>
-    public var formats: Set<ImageFormat>
+    public var formats: Set<MediaFormat>
 
     public var activeCount: Int { ratings.count + formats.count }
 
-    public init(ratings: Set<Int> = [], formats: Set<ImageFormat> = []) {
+    public init(ratings: Set<Int> = [], formats: Set<MediaFormat> = []) {
         self.ratings = ratings
         self.formats = formats
     }
@@ -167,6 +169,12 @@ public struct ViewingSession: Sendable {
         filter = ImageFilter()
         visibleEntries = entries
         sidebarVisible = false
+    }
+
+    /// A folder change starts a new scan while preserving the current browse settings.
+    public mutating func changeFolder() {
+        generation += 1
+        replaceEntries([])
     }
 
     public mutating func replaceEntries(_ entries: [ImageEntry]) {
