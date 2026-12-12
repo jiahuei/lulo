@@ -8,101 +8,116 @@ public struct LoadedThumbnail: @unchecked Sendable {
 
 /// Coordinates cached gallery thumbnails and runs Image I/O decodes on a bounded concurrent worker pool.
 public actor ThumbnailLoader {
-    public static var defaultMaxConcurrentDecodes: Int {
+    static var defaultMaxConcurrentDecodes: Int {
         max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
     }
 
     public let byteLimit: Int
     public let countLimit: Int
-    public let maxConcurrentDecodes: Int
     public var cachedBytes: Int { cache.cachedBytes }
+    let maxConcurrentDecodes: Int
     private var cache: DecodedImageCache<LoadedThumbnail>
-    private var generation: Int?
+    private var generation = 0
     private var activeDecodes = 0
-    private var nextWaiterID: UInt64 = 0
+    private var nextID: UInt64 = 0
     private var waiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
+    private var inFlight: [InFlightKey: [InFlightWaiter]] = [:]
     // Blocking Image I/O runs on a dedicated concurrent queue instead of Swift's cooperative pool.
     private let workerQueue = DispatchQueue(
         label: "lulo.thumbnail.decode", qos: .userInitiated, attributes: .concurrent)
+    private let onWait: (@Sendable () -> Void)?
     private let decode: @Sendable (URL) throws -> LoadedThumbnail
 
-    public init(
-        byteLimit: Int = 3 * 1024 * 1024 * 1024,
-        countLimit: Int = 50_000,
-        maxConcurrentDecodes: Int = ThumbnailLoader.defaultMaxConcurrentDecodes
-    ) {
-        self.byteLimit = max(0, byteLimit)
-        self.countLimit = max(0, countLimit)
-        self.maxConcurrentDecodes = max(1, maxConcurrentDecodes)
-        cache = DecodedImageCache(byteLimit: self.byteLimit, countLimit: self.countLimit)
-        decode = { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) }
+    public init(byteLimit: Int = 3 * 1024 * 1024 * 1024, countLimit: Int = 50_000) {
+        self.init(byteLimit: byteLimit, countLimit: countLimit) {
+            try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0))
+        }
     }
 
     // Matches ImageStore's deterministic decode-completion and concurrency tests.
     init(
-        byteLimit: Int,
+        byteLimit: Int = 3 * 1024 * 1024 * 1024,
         countLimit: Int = 50_000,
         maxConcurrentDecodes: Int = ThumbnailLoader.defaultMaxConcurrentDecodes,
+        onWait: (@Sendable () -> Void)? = nil,
         decode: @escaping @Sendable (URL) throws -> LoadedThumbnail
     ) {
-        self.byteLimit = max(0, byteLimit)
-        self.countLimit = max(0, countLimit)
+        let cache = DecodedImageCache<LoadedThumbnail>(byteLimit: byteLimit, countLimit: countLimit)
+        self.cache = cache
+        self.byteLimit = cache.byteLimit
+        self.countLimit = cache.countLimit
         self.maxConcurrentDecodes = max(1, maxConcurrentDecodes)
-        cache = DecodedImageCache(byteLimit: self.byteLimit, countLimit: self.countLimit)
+        self.onWait = onWait
         self.decode = decode
     }
 
     public func load(at url: URL, access: FileAccess, generation: Int = 0) async throws -> LoadedThumbnail {
         try Task.checkCancellation()
         defer { withExtendedLifetime(access) {} }
-        if self.generation.map({ generation > $0 }) ?? true {
+        if generation > self.generation {
             cache.removeAll()
             self.generation = generation
         }
-        let stamp = try FileStamp.validated(at: url)
+        var stamp = try FileStamp.validated(at: url)
+        var key = InFlightKey(url: url, stamp: stamp, generation: generation)
         if self.generation == generation, let cached = cache.cachedValue(for: url, stamp: stamp) {
             return cached
         }
-        try await acquireDecodeSlot()
-        defer { releaseDecodeSlot() }
+        if inFlight[key] != nil {
+            return try await waitForInFlight(key: key)
+        }
+        let waited = try await acquireDecodeSlot()
+        var holdsSlot = true
+        defer { if holdsSlot { releaseDecodeSlot() } }
         try Task.checkCancellation()
-        if self.generation == generation, let cached = cache.cachedValue(for: url, stamp: stamp) {
-            return cached
+        if waited {
+            // Revalidate after queuing so a file edit or symlink retarget cannot cache under a stale stamp.
+            stamp = try FileStamp.validated(at: url)
+            key = InFlightKey(url: url, stamp: stamp, generation: generation)
+            if self.generation == generation, let cached = cache.cachedValue(for: url, stamp: stamp) {
+                return cached
+            }
+            if inFlight[key] != nil {
+                holdsSlot = false
+                releaseDecodeSlot()
+                return try await waitForInFlight(key: key)
+            }
         }
-        let loaded = try await decodeOffActor(at: url)
-        // Skip caching if a newer refresh generation arrived while this decode was in flight.
-        if self.generation == generation {
+        inFlight[key] = []
+        let result = await runDecode(at: url)
+        let joiners = inFlight.removeValue(forKey: key) ?? []
+        if case .success(let loaded) = result, self.generation == generation {
             cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.image.bytesPerRow * loaded.image.height)
+        }
+        for waiter in joiners {
+            waiter.continuation.resume(with: result)
         }
         // Keep a finished decode for a revisit even if its original cell scrolled out of view.
         try Task.checkCancellation()
-        return loaded
+        return try result.get()
     }
 
-    private func acquireDecodeSlot() async throws {
+    private func acquireDecodeSlot() async throws -> Bool {
         try Task.checkCancellation()
         if activeDecodes < maxConcurrentDecodes {
             activeDecodes += 1
-            return
+            return false
         }
-        let waiterID = nextWaiterID
-        nextWaiterID &+= 1
+        let id = nextID
+        nextID &+= 1
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if Task.isCancelled {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                if activeDecodes < maxConcurrentDecodes {
-                    activeDecodes += 1
-                    continuation.resume()
-                    return
-                }
-                waiters.append((waiterID, continuation))
+                waiters.append((id, continuation))
+                onWait?()
             }
         } onCancel: {
-            Task { await self.cancelWaiter(id: waiterID) }
+            Task { await self.cancelWaiter(id: id) }
         }
+        return true
     }
 
     private func cancelWaiter(id: UInt64) {
@@ -120,18 +135,48 @@ public actor ThumbnailLoader {
         }
     }
 
-    private nonisolated func decodeOffActor(at url: URL) async throws -> LoadedThumbnail {
-        let decode = self.decode
-        let workerQueue = self.workerQueue
-        return try await withCheckedThrowingContinuation { continuation in
-            workerQueue.async {
-                do {
-                    let loaded = try autoreleasepool { try decode(url) }
-                    continuation.resume(returning: loaded)
-                } catch {
-                    continuation.resume(throwing: error)
+    private func waitForInFlight(key: InFlightKey) async throws -> LoadedThumbnail {
+        try Task.checkCancellation()
+        let id = nextID
+        nextID &+= 1
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
                 }
+                inFlight[key]?.append(InFlightWaiter(id: id, continuation: continuation))
+                onWait?()
+            }
+        } onCancel: {
+            Task { await self.cancelInFlightWaiter(key: key, id: id) }
+        }
+    }
+
+    private func cancelInFlightWaiter(key: InFlightKey, id: UInt64) {
+        guard var list = inFlight[key], let index = list.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = list.remove(at: index)
+        inFlight[key] = list
+        waiter.continuation.resume(throwing: CancellationError())
+    }
+
+    private func runDecode(at url: URL) async -> Result<LoadedThumbnail, Error> {
+        let decode = self.decode
+        return await withCheckedContinuation { continuation in
+            workerQueue.async {
+                continuation.resume(returning: Result { try autoreleasepool { try decode(url) } })
             }
         }
+    }
+
+    private struct InFlightKey: Hashable {
+        let url: URL
+        let stamp: FileStamp
+        let generation: Int
+    }
+
+    private struct InFlightWaiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<LoadedThumbnail, Error>
     }
 }

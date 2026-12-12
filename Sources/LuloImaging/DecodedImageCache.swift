@@ -58,7 +58,7 @@ struct DecodedImageCache<Value: Sendable> {
     }
 }
 
-struct FileStamp: Equatable, Sendable {
+struct FileStamp: Hashable, Sendable {
     let modified: Date?
     let size: UInt64?
     let fileNumber: UInt64?
