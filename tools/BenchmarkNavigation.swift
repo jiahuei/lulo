@@ -61,19 +61,12 @@ enum BenchmarkNavigation {
             guard try ImageLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
         }
         #if !BASELINE
-            try measure("folder_cancel_after_one_metadata_read", count: 3) {
-                var checks = 0
+            try measure("folder_cancel_after_20_ms", count: 3) {
+                let deadline = ContinuousClock.now + .milliseconds(20)
                 do {
-                    _ = try ImageLoader.discover(
-                        in: folder,
-                        isCancelled: {
-                            checks += 1
-                            return checks == 3
-                        })
+                    _ = try ImageLoader.discover(in: folder, isCancelled: { ContinuousClock.now >= deadline })
                     throw BenchmarkError.invalidSelection
-                } catch is CancellationError {
-                    guard checks == 3 else { throw BenchmarkError.invalidSelection }
-                }
+                } catch is CancellationError {}
             }
         #endif
     }

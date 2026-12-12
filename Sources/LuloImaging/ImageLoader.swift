@@ -67,19 +67,23 @@ public enum ImageLoader {
         throw ImageLoadError.unsupported
     }
 
-    public static func discover(in folder: URL, isCancelled: () -> Bool = { false }) throws -> [ImageEntry] {
+    public static func discover(
+        in folder: URL, isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> [ImageEntry] {
         try contents(of: folder, isCancelled: isCancelled).images
     }
 
     public typealias FolderContents = (images: [ImageEntry], folders: [URL])
 
-    public static func contents(of folder: URL, isCancelled: () -> Bool = { false }) throws -> FolderContents {
+    public static func contents(
+        of folder: URL, isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> FolderContents {
         try contents(of: folder, isCancelled: isCancelled, readEntry: { try details(at: $0).entry })
     }
 
     // The metadata-read boundary allows deterministic cancellation tests without timing Image I/O.
     static func contents(
-        of folder: URL, isCancelled: () -> Bool, readEntry: (URL) throws -> ImageEntry
+        of folder: URL, isCancelled: @Sendable () -> Bool, readEntry: @Sendable (URL) throws -> ImageEntry
     ) throws -> FolderContents {
         func checkCancellation() throws {
             if isCancelled() { throw CancellationError() }
@@ -93,7 +97,6 @@ public enum ImageLoader {
         var images: [ImageEntry] = []
         var folders: [URL] = []
         for discoveredURL in urls {
-            try checkCancellation()
             guard let values = try? discoveredURL.resourceValues(forKeys: keys), values.isSymbolicLink != true else {
                 continue
             }
@@ -103,10 +106,17 @@ public enum ImageLoader {
             if directory && values.isPackage != true {
                 folders.append(url)
             } else if values.isRegularFile == true, let format = ImageFormat(url: url) {
-                // Unreadable images stay navigable so one bad file does not block the folder.
-                images.append(
-                    (try? readEntry(url)) ?? ImageEntry(url: url, format: format, createdAt: values.creationDate))
-                try checkCancellation()
+                images.append(ImageEntry(url: url, format: format, createdAt: values.creationDate))
+            }
+        }
+        // Reading metadata takes most of the scan time, and Gallery waits for the whole scan.
+        // Read files in parallel. Each iteration writes only its own element, so the writes need no lock.
+        images.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let entries = buffer
+            DispatchQueue.concurrentPerform(iterations: entries.count) { index in
+                // Unreadable images keep their basic entry so one bad file does not block the folder.
+                guard !isCancelled(), let entry = try? readEntry(entries[index].url) else { return }
+                entries[index] = entry
             }
         }
         try checkCancellation()

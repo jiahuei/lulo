@@ -1483,7 +1483,7 @@ enum RenderPreviews {
             retainedGrant = grant
             viewer.useAuthorizedFolder(grant)
         }
-        // The third checkpoint follows the first metadata read. No sleeps or disk-speed assumptions.
+        // The gate holds the scan once its metadata reads start. No sleeps or disk-speed assumptions.
         try waitUntil("scan checkpoint") { gate.state.paused }
         autoreleasepool { viewer.open(newImage) }
         try waitUntil("new image while scan is blocked") {
@@ -1492,11 +1492,11 @@ enum RenderPreviews {
         guard retainedGrant != nil else { throw PreviewError.navigationFailed }
         gate.release()
         try waitUntil("scan exit and grant release") { gate.state.finished && retainedGrant == nil }
-        guard gate.state.checks == 3, !gate.state.timedOut, window.title == "new.png",
+        guard !gate.state.timedOut, window.title == "new.png",
             descendants(content).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == "1 of 1" })
         else { throw PreviewError.navigationFailed }
         print(
-            "Verified an active scan stops after one metadata read, preserves the new session, and releases its grant.")
+            "Verified a cancelled scan exits, preserves the new session, and releases its grant.")
     }
 
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
@@ -1931,7 +1931,8 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         checks += 1
-        guard checks == 3 else { return }
+        // Metadata reads run in parallel, so hold every later check, not only the third.
+        guard checks >= 3 else { return }
         paused = true
         let deadline = Date().addingTimeInterval(15)
         while !released {
