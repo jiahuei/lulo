@@ -15,8 +15,8 @@ func cancelledDiscoveryDoesNotEnumerate() {
 
 /// Ensures that cancelling a scan lets reads in progress finish, starts no more reads, and returns no contents.
 @Test(arguments: [1, 1000])
-func discoveryStopsAfterInFlightMetadata(_ count: Int) throws {
-    try withPhotos(count) { folder in
+func discoveryStopsAfterInFlightMetadata(_ count: Int) async throws {
+    try await withPhotos(count) { folder in
         let operation = BlockOperation()
         let log = ReadLog()
         #expect(throws: CancellationError.self) {
@@ -36,19 +36,29 @@ func discoveryStopsAfterInFlightMetadata(_ count: Int) throws {
 
 /// Ensures metadata reads overlap, each result stays with its own file, and an unreadable file keeps its basic entry.
 @Test
-func discoveryReadsMetadataInParallel() throws {
-    try withPhotos(40) { folder in
+func discoveryReadsMetadataInParallel() async throws {
+    try await withPhotos(40) { folder in
         let log = ReadLog()
-        let contents = try ImageLoader.contents(
-            of: folder, isCancelled: { false },
-            readEntry: { url in
-                log.begin()
-                defer { log.end() }
-                Thread.sleep(forTimeInterval: 0.01)
-                let number = try #require(Int(url.deletingPathExtension().lastPathComponent.dropFirst(5)))
-                if number == 7 { throw ImageLoadError.unreadable }
-                return ImageEntry(url: url, format: .jpeg, rating: number)
-            })
+        // Scan on a Dispatch worker, as the app does, instead of the cooperative thread that runs this test.
+        let contents = try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(
+                    with: Result {
+                        try ImageLoader.contents(
+                            of: folder, isCancelled: { false },
+                            readEntry: { url in
+                                log.begin()
+                                defer { log.end() }
+                                log.waitForOverlap()
+                                let name = url.deletingPathExtension().lastPathComponent
+                                guard let number = Int(name.dropFirst(5)), number != 7 else {
+                                    throw ImageLoadError.unreadable
+                                }
+                                return ImageEntry(url: url, format: .jpeg, rating: number)
+                            })
+                    })
+            }
+        }
         #expect(contents.images.count == 40)
         for image in contents.images {
             let name = image.url.deletingPathExtension().lastPathComponent
@@ -59,28 +69,37 @@ func discoveryReadsMetadataInParallel() throws {
     }
 }
 
-private func withPhotos(_ count: Int, _ work: (URL) throws -> Void) throws {
+private func withPhotos(_ count: Int, _ work: (URL) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     for index in 0..<count { try Data().write(to: folder.appendingPathComponent("photo\(index).jpg")) }
-    try work(folder)
+    try await work(folder)
 }
 
-// The lock protects counts shared by the parallel metadata reads.
+// The condition protects counts shared by the parallel metadata reads.
 private final class ReadLog: @unchecked Sendable {
-    private let lock = NSLock()
+    private let condition = NSCondition()
+    private let deadline = Date().addingTimeInterval(10)
     private var active = 0
     private(set) var total = 0
     private(set) var peak = 0
 
     func begin() {
-        lock.withLock {
+        condition.withLock {
             active += 1
             total += 1
             peak = max(peak, active)
+            if peak > 1 { condition.broadcast() }
         }
     }
 
-    func end() { lock.withLock { active -= 1 } }
+    /// Holds a read until a second one starts, so a busy test machine cannot hide the overlap.
+    func waitForOverlap() {
+        condition.withLock {
+            while peak < 2, condition.wait(until: deadline) {}
+        }
+    }
+
+    func end() { condition.withLock { active -= 1 } }
 }

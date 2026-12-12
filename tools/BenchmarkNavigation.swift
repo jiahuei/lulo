@@ -44,7 +44,12 @@ enum BenchmarkNavigation {
             )
             print("photo_store_cached_bytes: \(await store.cachedBytes)")
         #endif
-        try measureFolderDiscovery(photo: url)
+        // The app scans folders on a Dispatch worker. The cooperative thread running main() may limit parallel reads.
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(with: Result { try measureFolderDiscovery(photo: url) })
+            }
+        }
     }
 
     private static func measureFolderDiscovery(photo: URL) throws {
