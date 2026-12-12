@@ -67,43 +67,61 @@ public enum ImageLoader {
         throw ImageLoadError.unsupported
     }
 
-    public static func discover(in folder: URL, isCancelled: () -> Bool = { false }) throws -> [ImageEntry] {
-        try discover(in: folder, isCancelled: isCancelled, readEntry: { try details(at: $0).entry })
+    public static func discover(
+        in folder: URL, isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> [ImageEntry] {
+        try contents(of: folder, isCancelled: isCancelled).images
+    }
+
+    public typealias FolderContents = (images: [ImageEntry], folders: [URL])
+
+    public static func contents(
+        of folder: URL, isCancelled: @Sendable () -> Bool = { false }
+    ) throws -> FolderContents {
+        try contents(of: folder, isCancelled: isCancelled, readEntry: { try details(at: $0).entry })
     }
 
     // The metadata-read boundary allows deterministic cancellation tests without timing Image I/O.
-    static func discover(
-        in folder: URL, isCancelled: () -> Bool, readEntry: (URL) throws -> ImageEntry
-    ) throws -> [ImageEntry] {
+    static func contents(
+        of folder: URL, isCancelled: @Sendable () -> Bool, readEntry: @Sendable (URL) throws -> ImageEntry
+    ) throws -> FolderContents {
         func checkCancellation() throws {
             if isCancelled() { throw CancellationError() }
         }
         try checkCancellation()
+        let keys: Set<URLResourceKey> = [
+            .isRegularFileKey, .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .creationDateKey,
+        ]
         let urls = try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .creationDateKey],
-            options: [.skipsHiddenFiles])
-        let entries = try urls.compactMap { discoveredURL -> ImageEntry? in
-            try checkCancellation()
-            // FileManager may return a resolved path (for example /private/var instead of /var).
-            // Keep entries rooted in the granted folder so the opened image is not added twice.
-            let url = folder.appendingPathComponent(discoveredURL.lastPathComponent)
-            guard let format = ImageFormat(url: url),
-                let values = try? discoveredURL.resourceValues(forKeys: [
-                    .isRegularFileKey, .isSymbolicLinkKey, .creationDateKey,
-                ]
-                ),
-                values.isRegularFile == true, values.isSymbolicLink != true
-            else { return nil }
-            // Keep unreadable supported files navigable so a single bad file does not block the folder.
-            let entry =
-                (try? readEntry(url))
-                ?? ImageEntry(url: url, format: format, createdAt: values.creationDate)
-            try checkCancellation()
-            return entry
+            at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+        var images: [ImageEntry] = []
+        var folders: [URL] = []
+        for discoveredURL in urls {
+            guard let values = try? discoveredURL.resourceValues(forKeys: keys), values.isSymbolicLink != true else {
+                continue
+            }
+            // Keep entries rooted in the granted path even when FileManager returns its resolved spelling.
+            let directory = values.isDirectory == true
+            let url = folder.appendingPathComponent(discoveredURL.lastPathComponent, isDirectory: directory)
+            if directory && values.isPackage != true {
+                folders.append(url)
+            } else if values.isRegularFile == true, let format = ImageFormat(url: url) {
+                images.append(ImageEntry(url: url, format: format, createdAt: values.creationDate))
+            }
         }
-        // Also cover empty folders and a cancellation after the final skipped entry.
+        // Reading metadata takes most of the scan time, and Gallery waits for the whole scan.
+        // Read files in parallel. Each iteration writes only its own element, so the writes need no lock.
+        images.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let entries = buffer
+            DispatchQueue.concurrentPerform(iterations: entries.count) { index in
+                // Unreadable images keep their basic entry so one bad file does not block the folder.
+                guard !isCancelled(), let entry = try? readEntry(entries[index].url) else { return }
+                entries[index] = entry
+            }
+        }
         try checkCancellation()
-        return entries
+        folders.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        return (images, folders)
     }
 
     public static func details(at url: URL) throws -> ImageDetails {
@@ -258,15 +276,37 @@ public enum ImageLoader {
     }
 }
 
+extension URL {
+    /// Compares file locations when checking folder grants.
+    /// URL equality also compares the trailing slash, which only some directory URLs have,
+    /// so it can reject a grant for the correct folder.
+    public func hasSamePath(as other: URL) -> Bool {
+        standardizedFileURL.path == other.standardizedFileURL.path
+    }
+}
+
 // Each queued operation retains its grant until completion, even after another session opens.
 // URL scope methods are thread-safe; the immutable lease is shared with the serial worker.
 public final class FileAccess: @unchecked Sendable {
     public let url: URL
+    public let parentAccess: FileAccess?
     private let scoped: Bool
 
     public init(url: URL) {
         self.url = url
+        parentAccess = nil
         scoped = url.startAccessingSecurityScopedResource()
+    }
+
+    /// A discovered child uses its parent's live grant, including while a background read finishes.
+    public init?(childFolder url: URL, of parent: FileAccess) {
+        guard url.deletingLastPathComponent().hasSamePath(as: parent.url),
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
+            values.isDirectory == true, values.isSymbolicLink == false, values.isPackage != true
+        else { return nil }
+        self.url = url
+        parentAccess = parent
+        scoped = false
     }
 
     deinit {
