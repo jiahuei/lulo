@@ -8,7 +8,7 @@ import Testing
 
 private struct SuppliedImage: Sendable {
     let name: String
-    let format: ImageFormat
+    let format: MediaFormat
     let width: Int
     let height: Int
 

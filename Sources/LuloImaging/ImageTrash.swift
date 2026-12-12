@@ -10,7 +10,7 @@ public actor ImageTrash {
             access.url.hasSamePath(as: url)
                 || access.url.hasSamePath(as: url.deletingLastPathComponent())
         else { throw CocoaError(.fileWriteNoPermission) }
-        _ = try ImageLoader.validateFormat(url)
+        _ = try ImageLoader.validateStillImage(url)
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         // A directory or symlink named like an image must never remove unrelated files.
         guard values.isRegularFile == true, values.isSymbolicLink != true else {

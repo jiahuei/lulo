@@ -53,8 +53,8 @@ public enum ImageLoader {
     // ImageStore separately bounds cached images; Image I/O uses additional working memory.
     public static let maximumPixelCount = 64_000_000
 
-    public static func validateFormat(_ url: URL) throws -> ImageFormat {
-        if let format = ImageFormat(url: url) { return format }
+    public static func validateFormat(_ url: URL) throws -> MediaFormat {
+        if let format = MediaFormat(url: url) { return format }
         let rawExtensions = [
             "raw", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "rwl", "3fr",
             "fff", "iiq", "kdc", "dcr", "mos", "mrw", "x3f", "srw",
@@ -65,6 +65,12 @@ public enum ImageLoader {
             throw ImageLoadError.raw
         }
         throw ImageLoadError.unsupported
+    }
+
+    static func validateStillImage(_ url: URL) throws -> MediaFormat {
+        let format = try validateFormat(url)
+        guard !format.isMovie else { throw ImageLoadError.unsupported }
+        return format
     }
 
     public static func discover(
@@ -105,7 +111,7 @@ public enum ImageLoader {
             let url = folder.appendingPathComponent(discoveredURL.lastPathComponent, isDirectory: directory)
             if directory && values.isPackage != true {
                 folders.append(url)
-            } else if values.isRegularFile == true, let format = ImageFormat(url: url) {
+            } else if values.isRegularFile == true, let format = MediaFormat(url: url) {
                 images.append(ImageEntry(url: url, format: format, createdAt: values.creationDate))
             }
         }
@@ -115,7 +121,8 @@ public enum ImageLoader {
             nonisolated(unsafe) let entries = buffer
             DispatchQueue.concurrentPerform(iterations: entries.count) { index in
                 // Unreadable images keep their basic entry so one bad file does not block the folder.
-                guard !isCancelled(), let entry = try? readEntry(entries[index].url) else { return }
+                guard !isCancelled(), !entries[index].format.isMovie, let entry = try? readEntry(entries[index].url)
+                else { return }
                 entries[index] = entry
             }
         }
@@ -125,7 +132,7 @@ public enum ImageLoader {
     }
 
     public static func details(at url: URL) throws -> ImageDetails {
-        let format = try validateFormat(url)
+        let format = try validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else {
@@ -245,7 +252,7 @@ public enum ImageLoader {
     }
 
     private static func decode(at url: URL, maximumPixelSize: Int?) throws -> CGImage {
-        _ = try validateFormat(url)
+        _ = try validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
             let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,

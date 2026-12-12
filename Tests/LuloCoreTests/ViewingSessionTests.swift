@@ -6,7 +6,7 @@ import Testing
 private func entry(_ name: String, rating: Int? = nil, captured: Double? = nil, created: Double? = nil) -> ImageEntry {
     let url = URL(fileURLWithPath: "/synthetic/\(name)")
     return ImageEntry(
-        url: url, format: ImageFormat(url: url)!,
+        url: url, format: MediaFormat(url: url)!,
         capturedAt: captured.map(Date.init(timeIntervalSince1970:)),
         createdAt: created.map(Date.init(timeIntervalSince1970:)), rating: rating)
 }
@@ -89,9 +89,9 @@ func filenamesAndAliases() {
     var session = ViewingSession()
     session.replaceEntries([entry("photo10.JPG"), entry("photo2.jpeg"), entry("photo1.jpg")])
     #expect(names(session) == ["photo1.jpg", "photo2.jpeg", "photo10.JPG"])
-    #expect(ImageFormat(url: URL(fileURLWithPath: "/test.HEIC")) == .heif)
-    #expect(ImageFormat(url: URL(fileURLWithPath: "/test.heif")) == .heif)
-    #expect(ImageFormat(url: URL(fileURLWithPath: "/test.dng")) == nil)
+    #expect(MediaFormat(url: URL(fileURLWithPath: "/test.HEIC")) == .heif)
+    #expect(MediaFormat(url: URL(fileURLWithPath: "/test.heif")) == .heif)
+    #expect(MediaFormat(url: URL(fileURLWithPath: "/test.dng")) == nil)
 }
 
 /// Ensures exact ratings and file types intersect and excluding the selection picks the first remaining image.

@@ -39,7 +39,7 @@ public final class ImageChangeMonitor {
                         let parent = url.deletingLastPathComponent().standardizedFileURL
                         let isDirectory = flags[index] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
                         if mustRescan || url == callback.folder
-                            || (parent == callback.folder && (isDirectory || ImageFormat(url: url) != nil))
+                            || (parent == callback.folder && (isDirectory || MediaFormat(url: url) != nil))
                         {
                             callback.onChange()
                             break

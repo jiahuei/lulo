@@ -62,8 +62,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.submenu?.addItem(
             withTitle: "Parent Folder", action: #selector(openParentFolder),
             keyEquivalent: "\u{F700}")
-        view.submenu?.addItem(withTitle: "Previous Image", action: #selector(previousImage), keyEquivalent: "[")
-        view.submenu?.addItem(withTitle: "Next Image", action: #selector(nextImage), keyEquivalent: "]")
+        view.submenu?.addItem(withTitle: "Previous File", action: #selector(previousImage), keyEquivalent: "[")
+        view.submenu?.addItem(withTitle: "Next File", action: #selector(nextImage), keyEquivalent: "]")
         view.submenu?.addItem(withTitle: "Toggle Metadata", action: #selector(toggleMetadata), keyEquivalent: "i")
         view.submenu?.addItem(.separator())
         view.submenu?.addItem(withTitle: "as Rows", action: #selector(showRows), keyEquivalent: "1")
@@ -77,6 +77,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let blurred = view.submenu?.addItem(
             withTitle: "Blurred Background", action: #selector(toggleBlurredBackground), keyEquivalent: "b")
         blurred?.keyEquivalentModifierMask = [.command, .option]
+        view.submenu?.addItem(
+            withTitle: "Animate Video Thumbnails", action: #selector(toggleVideoThumbnails), keyEquivalent: "")
         menu.addItem(view)
         NSApp.mainMenu = menu
     }
@@ -87,11 +89,12 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
         if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
         if menuItem.action == #selector(trashImage) { return viewer?.canTrashCurrentImage == true }
         if menuItem.action == #selector(refreshImages) { return viewer?.canRefresh == true }
         // In Gallery, these commands step through folders as well as images.
-        let item = viewer?.isGalleryVisible == true ? "Item" : "Image"
+        let item = viewer?.isGalleryVisible == true ? "Item" : "File"
         if menuItem.action == #selector(previousImage) { menuItem.title = "Previous \(item)" }
         if menuItem.action == #selector(nextImage) { menuItem.title = "Next \(item)" }
         if menuItem.action == #selector(showRows) || menuItem.action == #selector(showPreview) {
@@ -100,6 +103,9 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
         if menuItem.action == #selector(largerThumbnails) || menuItem.action == #selector(smallerThumbnails) {
             return viewer?.isGalleryVisible == true
+        }
+        if menuItem.action == #selector(toggleVideoThumbnails) {
+            menuItem.state = viewer?.animatesVideoThumbnails == true ? .on : .off
         }
         if menuItem.action == #selector(toggleBlurredBackground) {
             menuItem.state = viewer?.isBlurredBackground == true ? .on : .off
@@ -111,6 +117,7 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func showPreview() { viewer?.showPreview() }
     @objc private func largerThumbnails() { viewer?.largerThumbnails() }
     @objc private func smallerThumbnails() { viewer?.smallerThumbnails() }
+    @objc private func toggleVideoThumbnails() { viewer?.toggleVideoThumbnails() }
     @objc private func toggleBlurredBackground() { viewer?.toggleBlurredBackground() }
     @objc private func trashImage() { viewer?.trashCurrentImage() }
     @objc private func refreshImages() { viewer?.refreshImages() }

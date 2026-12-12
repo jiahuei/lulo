@@ -5,8 +5,10 @@ I built this image viewer because I looked around and I couldn't find any image 
 Built with native macOS controls, Lulo keeps your images front and center. No editing, catalogs, accounts, or cloud services.
 
 - **Open JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, and WebP images**.
+- **Play QuickTime movies (.mov)** with native macOS controls. Movies open paused. Press Space to play or pause.
+- **Preview movies in Gallery.** Visible thumbnails cycle through five frames without sound. Turn this off in **View > Animate Video Thumbnails**.
 - **Browse with the arrow keys** after granting access to the containing folder.
-- **See the folder at a glance** with Gallery (Command-G). Double-click or press Return to open an image or folder. Use Command–Up Arrow to go to the parent folder.
+- **See the folder at a glance** with Gallery (Command-G). Double-click or press Return to open an image, movie or folder. Use Command–Up Arrow to go to the parent folder.
 - **Fit, zoom, and pan** with fit-to-window and 100% views, scroll zoom, and drag panning.
 - **Stay up to date** as images change or files are added or deleted. Refresh either view manually with Command-R.
 - **See embedded star ratings** in both Gallery and the image view.
@@ -39,7 +41,7 @@ Requires **macOS 14 or later**. Supports Apple Silicon and Intel Macs. RAW image
 
 Development previews are available through the **Lulo test build** download comment on pull requests. See the [download and first-launch instructions](QUICKSTART.md#download-a-pr-test-build); no Xcode is needed.
 
-Open an image from Finder or **File > Open**. Allow access to its folder to browse neighboring images, or cancel to view just that image.
+Open an image or MOV file from Finder or **File > Open**. Allow access to its folder to browse neighboring images and movies, or cancel to view just that file.
 
 For building, testing, and contributing, see the [development guide](QUICKSTART.md).
 

@@ -1,12 +1,15 @@
 import Foundation
 
-public enum ImageFormat: String, CaseIterable, Sendable {
+public enum MediaFormat: String, CaseIterable, Sendable {
     case jpeg = "JPEG"
     case png = "PNG"
     case heif = "HEIF"
     case bmp = "BMP"
     case jpegXL = "JPEG XL"
     case webP = "WebP"
+    case mov = "MOV"
+
+    public var isMovie: Bool { self == .mov }
 
     public init?(url: URL) {
         switch url.pathExtension.lowercased() {
@@ -16,6 +19,7 @@ public enum ImageFormat: String, CaseIterable, Sendable {
         case "bmp": self = .bmp
         case "jxl": self = .jpegXL
         case "webp": self = .webP
+        case "mov": self = .mov
         default: return nil
         }
     }
@@ -23,14 +27,14 @@ public enum ImageFormat: String, CaseIterable, Sendable {
 
 public struct ImageEntry: Equatable, Sendable {
     public let url: URL
-    public let format: ImageFormat
+    public let format: MediaFormat
     public let capturedAt: Date?
     public let createdAt: Date?
     public let rating: Int?
     public let pixelSize: CGSize?
 
     public init(
-        url: URL, format: ImageFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
+        url: URL, format: MediaFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
         rating: Int? = nil, pixelSize: CGSize? = nil
     ) {
         self.url = url
@@ -53,18 +57,20 @@ public struct Preferences: Equatable, Sendable {
     public var sort: SortMethod
     public var ascending: Bool
     public var blurredBackground: Bool
+    public var animateVideoThumbnails: Bool
     public var galleryLayout: GalleryLayout
     public var rowsTargetHeight: Double
     public var previewTileSize: Double
 
     public init(
         sort: SortMethod = .name, ascending: Bool = true,
-        blurredBackground: Bool = false, galleryLayout: GalleryLayout = .preview,
+        blurredBackground: Bool = false, animateVideoThumbnails: Bool = true, galleryLayout: GalleryLayout = .preview,
         rowsTargetHeight: Double = 200, previewTileSize: Double = 128
     ) {
         self.sort = sort
         self.ascending = ascending
         self.blurredBackground = blurredBackground
+        self.animateVideoThumbnails = animateVideoThumbnails
         self.galleryLayout = galleryLayout
         self.rowsTargetHeight = GalleryLayout.rows.snappedSize(rowsTargetHeight)
         self.previewTileSize = GalleryLayout.preview.snappedSize(previewTileSize)
@@ -74,6 +80,7 @@ public struct Preferences: Equatable, Sendable {
         sort = defaults.string(forKey: "sortMethod").flatMap(SortMethod.init(rawValue:)) ?? .name
         ascending = defaults.object(forKey: "sortAscending") as? Bool ?? true
         blurredBackground = defaults.bool(forKey: "blurredBackground")
+        animateVideoThumbnails = defaults.object(forKey: "animateVideoThumbnails") as? Bool ?? true
         galleryLayout = defaults.string(forKey: "galleryLayout").flatMap(GalleryLayout.init(rawValue:)) ?? .preview
         rowsTargetHeight = GalleryLayout.rows.snappedSize(defaults.object(forKey: "rowsTargetHeight") as? Double ?? 200)
         previewTileSize = GalleryLayout.preview.snappedSize(
@@ -84,6 +91,7 @@ public struct Preferences: Equatable, Sendable {
         defaults.set(sort.rawValue, forKey: "sortMethod")
         defaults.set(ascending, forKey: "sortAscending")
         defaults.set(blurredBackground, forKey: "blurredBackground")
+        defaults.set(animateVideoThumbnails, forKey: "animateVideoThumbnails")
         defaults.set(galleryLayout.rawValue, forKey: "galleryLayout")
         defaults.set(rowsTargetHeight, forKey: "rowsTargetHeight")
         defaults.set(previewTileSize, forKey: "previewTileSize")
@@ -93,11 +101,11 @@ public struct Preferences: Equatable, Sendable {
 /// Checked values in each group; an empty set leaves that group unrestricted.
 public struct ImageFilter: Equatable, Sendable {
     public var ratings: Set<Int>
-    public var formats: Set<ImageFormat>
+    public var formats: Set<MediaFormat>
 
     public var activeCount: Int { ratings.count + formats.count }
 
-    public init(ratings: Set<Int> = [], formats: Set<ImageFormat> = []) {
+    public init(ratings: Set<Int> = [], formats: Set<MediaFormat> = []) {
         self.ratings = ratings
         self.formats = formats
     }

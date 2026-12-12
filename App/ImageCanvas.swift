@@ -33,7 +33,7 @@ final class ImageCanvas: NSView {
         progress.style = .spinning
         progress.controlSize = .small
         progress.isDisplayedWhenStopped = false
-        progress.setAccessibilityLabel("Loading image")
+        progress.setAccessibilityLabel("Loading file")
         message.translatesAutoresizingMaskIntoConstraints = false
         addSubview(message)
         // A left-aligned block, centred as a whole in the content area.
@@ -98,7 +98,7 @@ final class ImageCanvas: NSView {
         progress.startAnimation(nil)
     }
 
-    private func hideLoading() {
+    func hideLoading() {
         isLoading = false
         progress.stopAnimation(nil)
         loadingBox.isHidden = true
