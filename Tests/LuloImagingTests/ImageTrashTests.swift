@@ -22,7 +22,7 @@ func trashSyntheticImage(_ grantFolder: Bool) async throws {
     #expect(try Data(contentsOf: sibling) == bytes)
 }
 
-/// Ensures missing files, image-named directories/symlinks, and files outside the grant are never removed.
+/// Ensures movies, missing files, image-named directories/symlinks, and files outside the grant are never removed.
 @Test
 func trashRejectsInvalidTargets() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -31,13 +31,15 @@ func trashRejectsInvalidTargets() async throws {
     let image = folder.appendingPathComponent("image.png")
     let directory = folder.appendingPathComponent("directory.png")
     let link = folder.appendingPathComponent("link.png")
+    let movie = folder.appendingPathComponent("video.MOV")
+    try Data().write(to: movie)
     let missing = folder.appendingPathComponent("missing.png")
     try fixture(at: image)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: image)
     let bytes = try Data(contentsOf: image)
     let trash = ImageTrash()
-    for url in [directory, link, missing] {
+    for url in [directory, link, missing, movie] {
         await #expect(throws: (any Error).self) {
             try await trash.move(at: url, access: FileAccess(url: folder))
         }
@@ -47,5 +49,6 @@ func trashRejectsInvalidTargets() async throws {
     }
     #expect(try Data(contentsOf: image) == bytes)
     #expect(FileManager.default.fileExists(atPath: directory.path))
+    #expect(FileManager.default.fileExists(atPath: movie.path))
     #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == image.path)
 }

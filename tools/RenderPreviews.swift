@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import Darwin
 import ImageIO
@@ -91,7 +92,7 @@ enum RenderPreviews {
                 // Empty-state copy must use the available canvas width beside the metadata panel.
                 guard
                     let title = descendants(canvas).compactMap({ $0 as? NSTextField })
-                        .first(where: { $0.stringValue == "No images match the current filters." }),
+                        .first(where: { $0.stringValue == "No files match the current filters." }),
                     let textHeight = title.cell?.cellSize(
                         forBounds: NSRect(
                             x: 0, y: 0, width: title.bounds.width, height: .greatestFiniteMagnitude)
@@ -120,6 +121,7 @@ enum RenderPreviews {
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
+        try verifyMoviePlayback(fixture: fixture)
         print("Rendered native viewer previews and verified real-photo arrow navigation.")
         window.close()
     }
@@ -645,7 +647,7 @@ enum RenderPreviews {
         for layout in [GalleryLayout.rows, .preview] {
             if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
             guard let message = descendants(gallery).compactMap({ $0 as? MessageView }).first,
-                !message.isHidden, message.headline == "No images match the current filters.",
+                !message.isHidden, message.headline == "No files match the current filters.",
                 message.button.title == "Clear Filters"
             else { throw PreviewError.galleryFailed(line: #line) }
         }
@@ -658,6 +660,69 @@ enum RenderPreviews {
         print(
             "Verified gallery permissions, rated thumbnails, keyboard opening, reuse, multi-select filters, Trash availability, and session reset."
         )
+    }
+
+    /// Ensures movies play in the viewer, stop when replaced and leave navigation usable after a failed load.
+    private static func verifyMoviePlayback(fixture: URL) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = folder.appendingPathComponent("a.MOV")
+        let photo = folder.appendingPathComponent("b.png")
+        let broken = folder.appendingPathComponent("c.mov")
+        let source = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov")
+        try FileManager.default.copyItem(at: source, to: movie)
+        try FileManager.default.copyItem(at: fixture, to: photo)
+        try Data("invalid".utf8).write(to: broken)
+        Preferences().save(to: .standard)
+        let viewer = ViewerController(automaticallyRefresh: false)
+        guard let window = viewer.window, let root = window.contentView,
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
+            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
+            let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
+            let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.movieFailed(line: #line) }
+        defer { window.close() }
+        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
+            let deadline = Date().addingTimeInterval(15)
+            while !ready() && Date() < deadline {
+                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
+                settle()
+            }
+            guard ready() else { throw PreviewError.movieFailed(line: line) }
+        }
+
+        viewer.open(movie)
+        try waitUntil { !view.isHidden && window.attachedSheet == nil }
+        guard let player = view.player, player.currentItem?.status == .readyToPlay, player.rate == 0,
+            canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentImage
+        else { throw PreviewError.movieFailed(line: #line) }
+        player.play()
+        try waitUntil { player.currentTime().seconds > 0 }
+        viewer.useAuthorizedFolder(FileAccess(url: folder))
+        viewer.toggleGallery()
+        guard view.isHidden, player.currentItem == nil else { throw PreviewError.movieFailed(line: #line) }
+        try waitUntil {
+            collection.numberOfItems(inSection: 0) == 3
+                && collection.visibleItems().contains {
+                    $0.textField?.stringValue == movie.lastPathComponent && $0.imageView?.image != nil
+                }
+        }
+        viewer.toggleGallery()
+        try waitUntil { !view.isHidden }
+        viewer.nextImage()
+        try waitUntil { !canvas.isLoading && canvas.image != nil && window.title == photo.lastPathComponent }
+        guard view.player == nil, !canvas.isHidden, viewer.imageControlsEnabled, viewer.canTrashCurrentImage
+        else { throw PreviewError.movieFailed(line: #line) }
+        viewer.nextImage()
+        try waitUntil { !canvas.isLoading && canvas.message.headline == "Can’t play this movie." }
+        guard view.player == nil, !viewer.canTrashCurrentImage else { throw PreviewError.movieFailed(line: #line) }
+        viewer.nextImage()
+        viewer.nextImage()
+        try waitUntil { canvas.image != nil && !canvas.isLoading }
+        guard window.title == photo.lastPathComponent, view.isHidden, view.player == nil,
+            try Data(contentsOf: movie) == Data(contentsOf: source)
+        else { throw PreviewError.movieFailed(line: #line) }
     }
 
     /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.
@@ -742,7 +807,7 @@ enum RenderPreviews {
         try confirmTrash()
         try operation.succeed()
         try waitUntil {
-            descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No images remaining" }
+            descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No files remaining" }
         }
         guard !viewer.canTrashCurrentImage, !trash.isEnabled, canvas.image == nil else {
             throw PreviewError.trashFailed
@@ -1578,9 +1643,9 @@ enum RenderPreviews {
             try waitUntil { collection.numberOfItems(inSection: 0) == 0 }
             guard !gallery.isHidden,
                 let message = descendants(gallery).compactMap({ $0 as? MessageView }).first,
-                !message.isHidden, message.headline == "No images remaining",
+                !message.isHidden, message.headline == "No files remaining",
                 let open = descendants(message).compactMap({ $0 as? NSButton }).first,
-                open.title == "Open Image", open.isEnabled
+                open.title == "Open File", open.isEnabled
             else { throw PreviewError.refreshFailed(line: #line) }
             let openImage = gallery.openImage
             var requestedOpen = false
@@ -1601,7 +1666,7 @@ enum RenderPreviews {
         guard rating.isHidden else { throw PreviewError.refreshFailed(line: #line) }
         try FileManager.default.removeItem(at: third)
         refresh.performClick(nil)
-        try waitUntil { hasStatus("0 images") && hasStatus("No images remaining") }
+        try waitUntil { hasStatus("0 files") && hasStatus("No files remaining") }
         print("Verified manual refresh, folder additions/deletions, thumbnail replacement, and viewer ratings.")
     }
 
@@ -1774,6 +1839,7 @@ enum RenderPreviews {
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
         case galleryRatingPlacementFailed
         case trashFailed
+        case movieFailed(line: Int)
         case refreshFailed(line: Int)
         case missingFilterControls, filterDidNotApply, filterDidNotClear, navigationFailed
         case loadingOverlayFailed(line: Int)

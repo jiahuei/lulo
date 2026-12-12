@@ -18,18 +18,28 @@ struct DecodedImageCache<Value: Sendable> {
     }
 
     mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
+        let (cached, stamp) = try lookup(at: url)
+        if let cached { return cached }
+        let value = try autoreleasepool { try decode() }
+        insert(value, at: url, stamp: stamp, cost: byteCost(value))
+        return value
+    }
+
+    mutating func lookup(at url: URL) throws -> (value: Value?, stamp: FileStamp) {
         let stamp: FileStamp
         do { stamp = try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
         if let index = entries.firstIndex(where: { $0.url == url }) {
             let previous = entries.remove(at: index)
             if previous.stamp == stamp {
                 entries.append(previous)
-                return previous.value
+                return (previous.value, stamp)
             }
             cachedBytes -= previous.cost
         }
-        let value = try autoreleasepool { try decode() }
-        let cost = byteCost(value)
+        return (nil, stamp)
+    }
+
+    mutating func insert(_ value: Value, at url: URL, stamp: FileStamp, cost: Int) {
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
         if countLimit > 0 && cost <= byteLimit {
             while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
@@ -38,7 +48,6 @@ struct DecodedImageCache<Value: Sendable> {
             entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
             cachedBytes += cost
         }
-        return value
     }
 
     private struct Entry {

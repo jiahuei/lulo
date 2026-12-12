@@ -71,7 +71,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         caption.textColor = Theme.textPrimary
         caption.lineBreakMode = .byTruncatingMiddle
         exposure.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        viewButton.setAccessibilityLabel("View image")
+        viewButton.setAccessibilityLabel("View selected file")
         viewButton.target = self
         viewButton.action = #selector(openPoster)
         for view in [posterImage, caption, exposure, posterRating, viewButton] { poster.addSubview(view) }
@@ -197,7 +197,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         heading.stringValue = folderAccess.url.lastPathComponent
         heading.maximumNumberOfLines = mode == .rows ? 1 : 3
         heading.lineBreakMode = mode == .rows ? .byTruncatingTail : .byWordWrapping
-        let number = entries.count == totalCount ? "\(totalCount) images" : "\(entries.count) of \(totalCount) images"
+        let number = entries.count == totalCount ? "\(totalCount) files" : "\(entries.count) of \(totalCount) files"
         count.stringValue =
             mode == .rows
             ? number
@@ -207,12 +207,12 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         exposure.textColor = count.textColor
         if entries.isEmpty {
             if totalCount == 0 {
-                emptyState.show("No images remaining", detail: "", actionTitle: "Open Image") {
+                emptyState.show("No files remaining", detail: "", actionTitle: "Open File") {
                     [weak self] in self?.openImage?()
                 }
             } else {
                 emptyState.show(
-                    "No images match the current filters.", detail: filterSummary, actionTitle: "Clear Filters"
+                    "No files match the current filters.", detail: filterSummary, actionTitle: "Clear Filters"
                 ) { [weak self] in self?.clearFilters?() }
             }
         }
@@ -413,6 +413,7 @@ private final class GalleryItem: NSCollectionViewItem {
         cancelThumbnail()
         url = entry.url
         self.presentation = presentation
+        preview.isMovie = entry.format == .mov
         preview.rating = entry.rating
         preview.filename = entry.url.lastPathComponent
         filename.stringValue = preview.filename
@@ -453,6 +454,7 @@ private final class GalleryItem: NSCollectionViewItem {
 
 @MainActor
 final class GalleryThumbnailView: NSImageView {
+    var isMovie = false { didSet { needsDisplay = true } }
     var rating: Int? { didSet { needsDisplay = true } }
     var filename = "" { didSet { needsDisplay = true } }
     var failed = false { didSet { needsDisplay = true } }
@@ -533,16 +535,18 @@ final class GalleryThumbnailView: NSImageView {
             }
             caption.draw(in: bottom.insetBy(dx: 10, dy: 9))
         }
-        if image != nil, let rating, (1...5).contains(rating) {
+        if image != nil, isMovie || (1...5).contains(rating ?? 0) {
             let text = NSMutableAttributedString(
-                string: "★ \(rating)",
+                string: isMovie ? "▶ MOV" : "★ \(rating ?? 0)",
                 attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
                     .foregroundColor: NSColor.white,
                 ])
-            text.addAttribute(
-                .foregroundColor, value: NSColor(srgbRed: 1, green: 0.835, blue: 0.29, alpha: 1),
-                range: NSRange(location: 0, length: 1))
+            if !isMovie {
+                text.addAttribute(
+                    .foregroundColor, value: NSColor(srgbRed: 1, green: 0.835, blue: 0.29, alpha: 1),
+                    range: NSRange(location: 0, length: 1))
+            }
             let size = text.size()
             let pill = NSRect(
                 x: tile.maxX - size.width - 17, y: isFlipped ? tile.minY + 7 : tile.maxY - size.height - 13,

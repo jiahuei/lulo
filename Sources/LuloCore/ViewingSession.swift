@@ -7,6 +7,7 @@ public enum ImageFormat: String, CaseIterable, Sendable {
     case bmp = "BMP"
     case jpegXL = "JPEG XL"
     case webP = "WebP"
+    case mov = "MOV"
 
     public init?(url: URL) {
         switch url.pathExtension.lowercased() {
@@ -16,6 +17,7 @@ public enum ImageFormat: String, CaseIterable, Sendable {
         case "bmp": self = .bmp
         case "jxl": self = .jpegXL
         case "webp": self = .webP
+        case "mov": self = .mov
         default: return nil
         }
     }

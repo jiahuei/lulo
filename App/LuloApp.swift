@@ -59,8 +59,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         view.submenu = NSMenu(title: "View")
         view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshImages), keyEquivalent: "r")
         view.submenu?.addItem(withTitle: "Toggle Gallery", action: #selector(toggleGallery), keyEquivalent: "g")
-        view.submenu?.addItem(withTitle: "Previous Image", action: #selector(previousImage), keyEquivalent: "[")
-        view.submenu?.addItem(withTitle: "Next Image", action: #selector(nextImage), keyEquivalent: "]")
+        view.submenu?.addItem(withTitle: "Previous File", action: #selector(previousImage), keyEquivalent: "[")
+        view.submenu?.addItem(withTitle: "Next File", action: #selector(nextImage), keyEquivalent: "]")
         view.submenu?.addItem(withTitle: "Toggle Metadata", action: #selector(toggleMetadata), keyEquivalent: "i")
         view.submenu?.addItem(.separator())
         view.submenu?.addItem(withTitle: "as Rows", action: #selector(showRows), keyEquivalent: "1")
@@ -84,6 +84,7 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
         if menuItem.action == #selector(trashImage) { return viewer?.canTrashCurrentImage == true }
         if menuItem.action == #selector(refreshImages) { return viewer?.canRefresh == true }
         if menuItem.action == #selector(showRows) || menuItem.action == #selector(showPreview) {

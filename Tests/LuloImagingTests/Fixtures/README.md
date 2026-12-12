@@ -1,4 +1,4 @@
-# Real-photo regression fixtures
+# Media regression fixtures
 
 `DSCF2143-LR-light.jpg` is the unmodified smaller JPEG variant supplied by the repository owner for navigation-performance and metadata regression testing. The owner explicitly authorized publishing the image and all its embedded metadata, including GPS coordinates and altitude, on November 5, 2026. This is a specific exception to the repository's general rule against committing personal photos or metadata.
 
@@ -18,3 +18,14 @@ The repository owner supplied and requested all five `DSCF2180-LR` files and `IM
 | `IMG_0308.heic`      | HEIC with alpha | 1576 × 2100        |
 
 Tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, folder discovery, and unchanged source bytes. The files retain their original metadata; tests do not print personal metadata. Rendering fidelity and Finder integration still require the interactive macOS checklist.
+
+## Synthetic QuickTime movie
+
+`pattern.mov` contains a half-second FFmpeg test pattern with H.264 video and silent 24-bit stereo PCM audio. Its 90-degree track transform turns the 640 × 360 frame into a portrait preview. The package and native viewer checks use it for thumbnail orientation, caching and playback. No camera footage or personal metadata is included.
+
+To regenerate the fixture in a temporary directory, run these commands and copy the resulting `pattern.mov` here.
+
+```sh
+ffmpeg -f lavfi -i testsrc2=size=640x360:rate=12 -f lavfi -i anullsrc=r=48000:cl=stereo -t 0.5 -c:v libx264 -pix_fmt yuv420p -c:a pcm_s24le landscape.mov
+ffmpeg -i landscape.mov -c copy -metadata:s:v:0 rotate=90 pattern.mov
+```

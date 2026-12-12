@@ -67,6 +67,12 @@ public enum ImageLoader {
         throw ImageLoadError.unsupported
     }
 
+    static func validateStillImage(_ url: URL) throws -> ImageFormat {
+        let format = try validateFormat(url)
+        guard format != .mov else { throw ImageLoadError.unsupported }
+        return format
+    }
+
     public static func discover(in folder: URL, isCancelled: () -> Bool = { false }) throws -> [ImageEntry] {
         try discover(in: folder, isCancelled: isCancelled, readEntry: { try details(at: $0).entry })
     }
@@ -95,9 +101,8 @@ public enum ImageLoader {
                 values.isRegularFile == true, values.isSymbolicLink != true
             else { return nil }
             // Keep unreadable supported files navigable so a single bad file does not block the folder.
-            let entry =
-                (try? readEntry(url))
-                ?? ImageEntry(url: url, format: format, createdAt: values.creationDate)
+            let metadata = format == .mov ? nil : try? readEntry(url)
+            let entry = metadata ?? ImageEntry(url: url, format: format, createdAt: values.creationDate)
             try checkCancellation()
             return entry
         }
@@ -107,7 +112,7 @@ public enum ImageLoader {
     }
 
     public static func details(at url: URL) throws -> ImageDetails {
-        let format = try validateFormat(url)
+        let format = try validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else {
@@ -227,7 +232,7 @@ public enum ImageLoader {
     }
 
     private static func decode(at url: URL, maximumPixelSize: Int?) throws -> CGImage {
-        _ = try validateFormat(url)
+        _ = try validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
             let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,

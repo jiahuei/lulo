@@ -1,3 +1,5 @@
+import AVFoundation
+import AVKit
 import AppKit
 import LuloCore
 import LuloImaging
@@ -7,6 +9,7 @@ import UniformTypeIdentifiers
 final class ViewerController: NSWindowController, NSWindowDelegate {
     private var session = ViewingSession(preferences: Preferences(defaults: .standard))
     private let canvas = ImageCanvas()
+    private let movie = MovieView(frame: .zero)
     private let thumbnailLoader = ThumbnailLoader()
     private lazy var gallery = GalleryView(loader: thumbnailLoader)
     private let galleryButton = CapsuleButton()
@@ -130,8 +133,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         display.selectedIndex = 0
         sorting.selectedIndex = SortMethod.allCases.firstIndex(of: session.preferences.sort) ?? 0
         direction.selectedIndex = session.preferences.ascending ? 0 : 1
-        configureButton(previous, title: "Previous image", symbol: "chevron.left", action: #selector(previousImage))
-        configureButton(next, title: "Next image", symbol: "chevron.right", action: #selector(nextImage))
+        configureButton(previous, title: "Previous file", symbol: "chevron.left", action: #selector(previousImage))
+        configureButton(next, title: "Next file", symbol: "chevron.right", action: #selector(nextImage))
         configureButton(info, title: "Show metadata", symbol: "sidebar.right", action: #selector(toggleSidebar))
         info.setButtonType(.toggle)
         info.showsSelection = true
@@ -167,7 +170,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         metadataPanel.isHidden = true
         gallery.isHidden = true
         let workspace = NSView()
-        for view in [canvas, gallery] {
+        movie.isHidden = true
+        movie.controlsStyle = .floating
+        movie.videoGravity = .resizeAspect
+        movie.showsSharingServiceButton = false
+        movie.allowsPictureInPicturePlayback = false
+        for view in [canvas, movie, gallery] {
             view.translatesAutoresizingMaskIntoConstraints = false
             workspace.addSubview(view)
             NSLayoutConstraint.activate([
@@ -228,6 +236,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         ])
         canvas.zoomChanged = { [weak self] in self?.updateZoomStatus() }
         canvas.navigate = { [weak self] delta in self?.navigate(delta) }
+        movie.navigate = canvas.navigate
         canvas.modeChanged = { [weak self] mode in self?.display.selectedIndex = mode == .fit ? 0 : 1 }
         gallery.selectionChanged = { [weak self] url in
             guard let self else { return }
@@ -239,15 +248,15 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         gallery.openImage = { [weak self] in self?.openPanel() }
         canvas.resetZoom()
         canvas.showMessage(
-            "Open an image.", detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, and WebP images.",
-            actionTitle: "Open Image", action: { [weak self] in self?.openPanel() })
+            "Open an image or movie.", detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, and MOV files.",
+            actionTitle: "Open File", action: { [weak self] in self?.openPanel() })
         updateStatus()
         window.makeFirstResponder(canvas)
     }
 
     private func configureButton(_ button: CapsuleButton, title: String, symbol: String, action: Selector) {
         let identifiers = [
-            "Show gallery": "Gallery", "Previous image": "Previous", "Next image": "Next",
+            "Show gallery": "Gallery", "Previous file": "Previous", "Next file": "Next",
             "Show metadata": "Metadata", "Move to Trash": "Trash", "Refresh (⌘R)": "Refresh", "Sort & Filter": "Browse",
         ]
         button.identifier = .init(identifiers[title] ?? title)
@@ -289,6 +298,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             [formatButtons[0], formatButtons[3]],
             [formatButtons[1], formatButtons[4]],
             [formatButtons[2], formatButtons[5]],
+            [formatButtons[6], NSGridCell.emptyContentView],
         ])
         formats.rowSpacing = 6
         formats.columnSpacing = 10
@@ -426,7 +436,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     @objc func openPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image, .quickTimeMovie]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -434,6 +444,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     func open(_ url: URL) {
+        movie.stop()
         changeMonitor = nil
         automaticRefreshTask?.cancel()
         manualRefresh = false
@@ -471,7 +482,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             canvas.image = nil
             canvas.showMessage(
                 "Can’t open this file.", detail: error.localizedDescription,
-                actionTitle: "Open Another Image…", action: { [weak self] in self?.openPanel() })
+                actionTitle: "Open Another File…", action: { [weak self] in self?.openPanel() })
             updateStatus()
             return
         }
@@ -496,7 +507,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         folderPanel = panel
         panel.title = "Allow Folder Navigation"
         panel.message =
-            "Choose the image's containing folder to browse its images. Cancel to view only the opened image."
+            "Choose the containing folder to browse images and movies. Cancel to view only the opened file."
         panel.prompt = "Allow Folder"
         panel.directoryURL = parent
         panel.canChooseFiles = false
@@ -550,7 +561,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         cacheGeneration += 1
         thumbnailGeneration += 1
         // A single authorized image can become visible again after its embedded rating changes.
-        loadSelection(reloadingOpenedImage: folderAccess == nil && !session.entries.isEmpty)
+        let reloadSingleImage = folderAccess == nil && session.entries.first.map { $0.format != .mov } == true
+        loadSelection(reloadingOpenedImage: reloadSingleImage)
         discoverFolder()
     }
 
@@ -629,6 +641,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             updateStatus()
             return
         }
+        if movie.player != nil {
+            movie.stop()
+            canvas.isHidden = false
+            window?.makeFirstResponder(canvas)
+        }
         let currentRequest = request
         metadataPanel.clear()
         breadcrumb.rating.stringValue = ""
@@ -637,19 +654,23 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             window?.title = "Lulo"
             if session.entries.isEmpty {
                 canvas.showMessage(
-                    "No images remaining", detail: "Open another image to continue.",
-                    actionTitle: "Open Image", action: { [weak self] in self?.openPanel() })
+                    "No files remaining", detail: "Open another file to continue.",
+                    actionTitle: "Open File", action: { [weak self] in self?.openPanel() })
             } else {
                 canvas.showMessage(
-                    "No images match the current filters.", detail: filterSummary.stringValue,
+                    "No files match the current filters.", detail: filterSummary.stringValue,
                     actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
             }
             updateStatus()
             return
         }
-        canvas.beginLoading()
         window?.title = url.lastPathComponent
         let access = url == openedURL ? fileAccess : folderAccess
+        if ImageFormat(url: url) == .mov, let access {
+            loadMovie(at: url, access: access)
+            return
+        }
+        canvas.beginLoading()
         let generation = cacheGeneration
         let store = imageStore
         loadTask = Task { [weak self] in
@@ -679,10 +700,37 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 self.canvas.image = nil
                 self.canvas.showMessage(
                     "Can’t open this file.", detail: error.localizedDescription,
-                    actionTitle: "Open Another Image…", action: { [weak self] in self?.openPanel() })
+                    actionTitle: "Open Another File…", action: { [weak self] in self?.openPanel() })
                 self.updateStatus()
             }
         }
+        updateStatus()
+    }
+
+    private func loadMovie(at url: URL, access: FileAccess) {
+        canvas.image = nil
+        canvas.showLoading(filename: url.lastPathComponent)
+        movie.prepare(
+            at: url, access: access,
+            ready: { [weak self] in
+                guard let self else { return }
+                self.canvas.isHidden = true
+                self.canvas.hideLoading()
+                self.movie.isHidden = false
+                self.window?.makeFirstResponder(self.movie)
+                self.updateStatus()
+            },
+            failed: { [weak self] in
+                guard let self else { return }
+                self.movie.stop()
+                self.canvas.isHidden = false
+                self.canvas.showMessage(
+                    "Can’t play this movie.",
+                    detail: "The file may be damaged, inaccessible, or use an unsupported codec.",
+                    actionTitle: "Open Another File…", action: { [weak self] in self?.openPanel() })
+                self.window?.makeFirstResponder(self.canvas)
+                self.updateStatus()
+            })
         updateStatus()
     }
 
@@ -691,7 +739,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         guard !galleryVisible, canvas.image != nil, !canvas.isLoading, session.visibleEntries.count > 1 else { return }
         var neighbor = session
         neighbor.navigate(navigationDirection)
-        guard let url = neighbor.selectedURL, url != session.selectedURL else { return }
+        guard let url = neighbor.selectedURL, url != session.selectedURL, ImageFormat(url: url) != .mov else { return }
         let access = url == openedURL ? fileAccess : folderAccess
         guard let access else { return }
         let generation = cacheGeneration
@@ -703,11 +751,17 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    var imageControlsEnabled: Bool {
+        !galleryVisible && session.selectedURL.flatMap(ImageFormat.init(url:)) != .mov
+    }
+
     private func updateStatus() {
         let entries = session.visibleEntries
         galleryButton.isEnabled = openedURL != nil
-        display.isEnabled = !galleryVisible
-        info.isEnabled = !galleryVisible
+        display.isEnabled = imageControlsEnabled
+        info.isEnabled = imageControlsEnabled
+        metadataPanel.isHidden = !info.isEnabled || !session.sidebarVisible
+        info.state = metadataPanel.isHidden ? .off : .on
         refresh.isEnabled = canRefresh
         breadcrumb.rating.isHidden =
             galleryVisible || canvas.image == nil || canvas.isLoading || breadcrumb.rating.stringValue.isEmpty
@@ -719,7 +773,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         } else {
             status.stringValue =
                 openedURL == nil
-                ? ImageFormat.allCases.map(\.rawValue).joined(separator: " · ") : "\(entries.count) images"
+                ? ImageFormat.allCases.map(\.rawValue).joined(separator: " · ") : "\(entries.count) files"
         }
         if changeMonitor?.isActive == false {
             status.stringValue += " · Automatic refresh unavailable; use Refresh"
@@ -821,7 +875,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func toggleSidebar() {
-        guard !galleryVisible else { return }
+        guard imageControlsEnabled else { return }
         session.sidebarVisible.toggle()
         info.state = session.sidebarVisible ? .on : .off
         info.setAccessibilityLabel(session.sidebarVisible ? "Hide metadata" : "Show metadata")
@@ -848,12 +902,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func setGalleryVisible(_ visible: Bool) {
         galleryVisible = visible
-        galleryButton.toolTip = visible ? "Return to image" : "Show gallery"
-        galleryButton.setAccessibilityLabel(visible ? "Return to image" : "Show gallery")
+        galleryButton.toolTip = visible ? "Return to viewer" : "Show gallery"
+        galleryButton.setAccessibilityLabel(visible ? "Return to viewer" : "Show gallery")
         canvas.isHidden = visible
         gallery.isHidden = !visible
-        metadataPanel.isHidden = visible || !session.sidebarVisible
         if visible {
+            movie.stop()
             canvas.resetZoom()
             loadTask?.cancel()
             prefetchTask?.cancel()
@@ -992,7 +1046,7 @@ extension ViewerController {
                 if blur { self.background.setImages(nil) }
             }
         }
-        if preview {
+        if preview, ImageFormat(url: url) != .mov {
             let store = imageStore
             let generation = cacheGeneration
             posterTask = Task { [weak self] in
@@ -1009,6 +1063,7 @@ extension ViewerController {
     }
 
     func windowWillClose(_ notification: Notification) {
+        movie.player?.pause()
         manualRefresh = false
         updateRefreshAnimation()
     }
@@ -1049,7 +1104,7 @@ extension ViewerController: NSToolbarDelegate {
         switch identifier.rawValue {
         case "Files":
             let open = CapsuleButton()
-            configureButton(open, title: "Open image", symbol: "photo", action: #selector(openPanel))
+            configureButton(open, title: "Open image or movie", symbol: "photo", action: #selector(openPanel))
             views = [galleryButton, open, refresh]
             item.label = "Gallery, Open and Refresh"
         case "Navigation":
