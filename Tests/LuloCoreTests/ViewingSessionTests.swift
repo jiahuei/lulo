@@ -303,3 +303,72 @@ func removalRetainsAnotherSelection() {
     #expect(session.entries == [second])
     #expect(session.selectedURL == second.url)
 }
+
+private func pending(_ name: String) -> ImageEntry {
+    let url = URL(fileURLWithPath: "/synthetic/\(name)")
+    return ImageEntry(url: url, format: ImageFormat(url: url)!, metadataPending: true)
+}
+
+/// Ensures a folder listing shows every file at once, and that a default selection follows the final order.
+@Test
+func listingDefaultSelectionFollowsFinalOrder() {
+    var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+    session.open(nil)
+    session.showListing([pending("a.png"), pending("b.png"), pending("c.png")])
+    #expect(names(session) == ["c.png", "b.png", "a.png"])
+    #expect(session.selectedURL?.lastPathComponent == "c.png")
+    // A restarted scan lists the folder again. The selection is still the default one.
+    session.showListing([pending("a.png"), pending("b.png"), pending("c.png"), pending("d.png")])
+    #expect(session.selectedURL?.lastPathComponent == "d.png")
+    session.replaceEntries([
+        entry("a.png", rating: 5), entry("b.png", rating: 1), entry("c.png", rating: 3), entry("d.png"),
+    ])
+    #expect(names(session) == ["a.png", "c.png", "b.png", "d.png"])
+    #expect(session.selectedURL?.lastPathComponent == "a.png")
+    // A later refresh keeps the selection, as before.
+    session.replaceEntries([entry("a.png", rating: 1), entry("c.png", rating: 3)])
+    #expect(session.selectedURL?.lastPathComponent == "a.png")
+}
+
+/// Ensures an image that the user selected or opened before the metadata arrived stays selected.
+@Test
+func listingKeepsChosenSelection() {
+    let files = [entry("a.png", rating: 5), entry("b.png", rating: 1), entry("c.png", rating: 3)]
+    let listing = files.map { pending($0.url.lastPathComponent) }
+    var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+    session.open(nil)
+    session.showListing(listing)
+    // Selecting the image that is already the default counts as a choice.
+    session.select(files[2].url)
+    session.replaceEntries(files)
+    #expect(session.selectedURL == files[2].url)
+
+    session.open(nil)
+    session.showListing(listing)
+    session.navigate(1)
+    session.replaceEntries(files)
+    #expect(session.selectedURL == files[1].url)
+
+    session.open(files[1])
+    session.showListing(listing)
+    #expect(session.entries.first { $0.url == files[1].url }?.rating == 1)
+    session.replaceEntries(files)
+    #expect(session.selectedURL == files[1].url)
+}
+
+/// Ensures a rating that is not read yet matches no rating filter, including the filter for unrated images.
+@Test
+func pendingRatingMatchesNoRatingFilter() {
+    var session = ViewingSession()
+    session.open(nil)
+    session.filter = ImageFilter(ratings: [0])
+    session.showListing([pending("a.png"), pending("b.jpg")])
+    #expect(session.visibleEntries.isEmpty)
+    #expect(session.selectedURL == nil)
+    session.replaceEntries([entry("a.png"), entry("b.jpg", rating: 4)])
+    #expect(names(session) == ["a.png"])
+    #expect(session.selectedURL?.lastPathComponent == "a.png")
+    session.filter = ImageFilter(formats: [.jpeg])
+    session.showListing([pending("a.png"), pending("b.jpg"), pending("c.jpg")])
+    #expect(names(session) == ["b.jpg", "c.jpg"])
+}

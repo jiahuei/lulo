@@ -50,7 +50,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var manualRefresh = false
     private var refreshingFolder = false
     private var refreshRequest = 0
-    typealias DiscoverContents = @Sendable (URL, @Sendable () -> Bool) throws -> ImageLoader.FolderContents
+    /// Whether a scan of the current folder has finished, so every entry has its metadata.
+    private var folderScanned = false
+    typealias DiscoverContents = @Sendable (
+        URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (ImageLoader.FolderContents) -> Void
+    ) throws -> ImageLoader.FolderContents
     typealias MoveToTrash = @Sendable (URL, FileAccess) async throws -> Void
     private let moveToTrash: MoveToTrash
     private var trashInProgress = false
@@ -79,7 +83,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     init(
         imageStore: ImageStore = ImageStore(),
-        discoverContents: @escaping DiscoverContents = { try ImageLoader.contents(of: $0, isCancelled: $1) },
+        discoverContents: @escaping DiscoverContents = {
+            try ImageLoader.contents(of: $0, isCancelled: $1, onListing: $2)
+        },
         moveToTrash: @escaping MoveToTrash = { _ = try await ImageTrash().move(at: $0, access: $1) },
         automaticallyRefresh: Bool = true
     ) {
@@ -531,6 +537,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             return false
         }
         folderAccess = access
+        folderScanned = false
         startMonitoring()
         discoverFolder()
         return true
@@ -597,13 +604,26 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation else { return }
+            // Keep directly opened hidden files/symlinks, but never resurrect a deleted image.
+            func omitsOpened(_ contents: ImageLoader.FolderContents) -> Bool {
+                guard !operation.isCancelled, let opened else { return false }
+                return !contents.images.contains { $0.url == opened.url }
+                    && FileManager.default.fileExists(atPath: opened.url.path)
+            }
             let result = Result {
-                var contents = try discover(access.url, { operation.isCancelled })
-                // Keep directly opened hidden files/symlinks, but never resurrect a deleted image.
-                if !operation.isCancelled, let opened,
-                    !contents.images.contains(where: { $0.url == opened.url }),
-                    FileManager.default.fileExists(atPath: opened.url.path)
-                {
+                var contents = try discover(access.url, { operation.isCancelled }) { files in
+                    let added = omitsOpened(files) ? [opened].compactMap { $0 } : []
+                    let listing = (images: files.images + added, folders: files.folders)
+                    _ = Task { @MainActor [weak self] in
+                        // A short scan finishes first, so a small folder appears once, with its metadata.
+                        try? await Task.sleep(for: .milliseconds(100))
+                        guard let self, self.session.generation == generation, !operation.isCancelled,
+                            !self.folderScanned
+                        else { return }
+                        self.show(listing, scanned: false)
+                    }
+                }
+                if let opened, omitsOpened(contents) {
                     contents.images.append((try? ImageLoader.details(at: opened.url).entry) ?? opened)
                 }
                 return contents
@@ -615,24 +635,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     if self.refreshRequest == currentRefresh { self.refreshingFolder = false }
                     switch result {
                     case .success(let contents):
-                        // When filters hide every image, Gallery highlights the first folder without storing it.
-                        // Store it before the entries change.
-                        // Otherwise a new matching image takes the selection from that folder.
-                        if self.galleryVisible { self.selectedFolder = self.selectedGalleryFolder }
-                        self.folders = contents.folders
-                        if let folder = self.selectedFolder, !contents.folders.contains(folder) {
-                            self.selectedFolder = nil
-                        }
-                        let selected = self.session.selectedURL
-                        self.session.replaceEntries(contents.images)
-                        // Store the default folder selection.
-                        // Otherwise a later refresh that adds an image moves the selection to that image.
-                        if self.galleryVisible, self.selectedFolder == nil, self.session.selectedURL == nil {
-                            self.selectedFolder = contents.folders.first
-                        }
-                        if self.session.selectedURL != selected { self.loadSelection() }
-                        self.updateStatus()
-                        self.prefetchNeighbor()
+                        self.show(contents, scanned: true)
                     case .failure:
                         self.updateStatus()
                         self.status.stringValue = "Folder could not be read. Refresh to try again."
@@ -641,6 +644,27 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
         }
         worker.addOperation(operation)
+    }
+
+    /// Shows a finished scan, or the files listed by a scan that is still reading their metadata.
+    private func show(_ contents: ImageLoader.FolderContents, scanned: Bool) {
+        // When filters hide every image, Gallery highlights the first folder without storing it.
+        // Store it before a refresh changes the entries.
+        // Otherwise a new matching image takes the selection from that folder.
+        if galleryVisible, folderScanned { selectedFolder = selectedGalleryFolder }
+        folders = contents.folders
+        if let folder = selectedFolder, !contents.folders.contains(folder) { selectedFolder = nil }
+        let selected = session.selectedURL
+        if scanned { session.replaceEntries(contents.images) } else { session.showListing(contents.images) }
+        folderScanned = scanned
+        // Store the default folder selection.
+        // Otherwise a later refresh that adds an image moves the selection to that image.
+        if scanned, galleryVisible, selectedFolder == nil, session.selectedURL == nil {
+            selectedFolder = contents.folders.first
+        }
+        if session.selectedURL != selected { loadSelection() }
+        updateStatus()
+        prefetchNeighbor()
     }
 
     private func loadSelection(reloadingOpenedImage: Bool = false) {
@@ -773,11 +797,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         browse.toolTip = browseLabel
         browse.setAccessibilityLabel(browseLabel)
         if galleryVisible, let folderAccess {
+            let readingDetails = !folderScanned && session.entries.contains(where: \.metadataPending)
             gallery.update(
                 images: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 folderAccess: folderAccess,
                 fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
-                totalCount: session.entries.count, readingFolder: refreshingFolder,
+                totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
+                readingDetails: readingDetails,
                 filterSummary: filterSummary.stringValue)
         }
         updatePresentationControls()
@@ -910,6 +936,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         automaticRefreshTask?.cancel()
         manualRefresh = false
         refreshingFolder = false
+        folderScanned = false
         refreshRequest += 1
         presentationKey = ""
         background.setImages(nil)
@@ -978,6 +1005,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             request += 1
         } else {
             gallery.clear()
+            // Opening the default image makes it the user's choice, so later metadata must not replace it.
+            if let url = session.selectedURL { session.select(url) }
         }
         updateStatus()
         if visible {

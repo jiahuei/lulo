@@ -28,10 +28,12 @@ public struct ImageEntry: Equatable, Sendable {
     public let createdAt: Date?
     public let rating: Int?
     public let pixelSize: CGSize?
+    /// The file is listed, but its capture date, rating and dimensions have not been read yet.
+    public let metadataPending: Bool
 
     public init(
         url: URL, format: ImageFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
-        rating: Int? = nil, pixelSize: CGSize? = nil
+        rating: Int? = nil, pixelSize: CGSize? = nil, metadataPending: Bool = false
     ) {
         self.url = url
         self.format = format
@@ -39,6 +41,7 @@ public struct ImageEntry: Equatable, Sendable {
         self.createdAt = createdAt
         self.rating = rating
         self.pixelSize = pixelSize
+        self.metadataPending = metadataPending
     }
 }
 
@@ -118,6 +121,8 @@ public struct ViewingSession: Sendable {
     public private(set) var entries: [ImageEntry] = []
     public private(set) var selectedURL: URL?
     public private(set) var generation = 0
+    /// The image that a folder listing selected by default, until the user selects one or the metadata arrives.
+    private var defaultSelection: URL?
 
     public init(preferences: Preferences = Preferences()) {
         self.preferences = preferences
@@ -128,7 +133,8 @@ public struct ViewingSession: Sendable {
 
     private mutating func rebuildVisibleEntries() {
         visibleEntries = entries.filter {
-            (filter.ratings.isEmpty || filter.ratings.contains($0.rating ?? 0))
+            // A pending rating is unknown, so it must not match the filter for unrated images.
+            (filter.ratings.isEmpty || (!$0.metadataPending && filter.ratings.contains($0.rating ?? 0)))
                 && (filter.formats.isEmpty || filter.formats.contains($0.format))
         }.sorted { left, right in
             let comparison: ComparisonResult
@@ -158,6 +164,7 @@ public struct ViewingSession: Sendable {
         generation += 1
         entries = entry.map { [$0] } ?? []
         selectedURL = entry?.url
+        defaultSelection = nil
         filter = ImageFilter()
         visibleEntries = entries
         sidebarVisible = false
@@ -169,7 +176,18 @@ public struct ViewingSession: Sendable {
         replaceEntries([])
     }
 
+    /// Shows a folder's files before their metadata is read, keeping metadata that is already known.
+    public mutating func showListing(_ listing: [ImageEntry]) {
+        let known = Dictionary(entries.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        let selectsDefault = selectedURL == defaultSelection
+        replaceEntries(listing.map { known[$0.url] ?? $0 })
+        if selectsDefault { defaultSelection = selectedURL }
+    }
+
     public mutating func replaceEntries(_ entries: [ImageEntry]) {
+        // Metadata can change the order. Select the new first image unless the user chose one.
+        if selectedURL == defaultSelection { selectedURL = nil }
+        defaultSelection = nil
         self.entries = entries
         rebuildVisibleEntries()
         reconcileSelection()
@@ -201,6 +219,7 @@ public struct ViewingSession: Sendable {
 
     public mutating func navigate(_ delta: Int) {
         let visible = visibleEntries
+        defaultSelection = nil
         guard !visible.isEmpty else {
             selectedURL = nil
             return
@@ -211,6 +230,7 @@ public struct ViewingSession: Sendable {
 
     public mutating func select(_ url: URL) {
         guard visibleEntries.contains(where: { $0.url == url }) else { return }
+        defaultSelection = nil
         selectedURL = url
     }
 
