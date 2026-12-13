@@ -73,6 +73,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var folderPanel: NSOpenPanel?
     private let imageStore: ImageStore
     private var loadTask: Task<Void, Never>?
+    /// The image that the current load request is reading, until it finishes.
+    private var activeLoad: (url: URL, request: Int)?
     private var prefetchTask: Task<Void, Never>?
     private var navigationDirection = 1
     private var request = 0
@@ -684,11 +686,20 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             selectedFolder = contents.folders.first
         }
         // Loading a new selection also updates the status and Gallery.
-        if session.selectedURL != selected { loadSelection() } else { updateStatus() }
+        if session.selectedURL != selected { loadSelection(keepingUnreadImage: true) } else { updateStatus() }
         prefetchNeighbor()
     }
 
-    private func loadSelection(reloadingOpenedImage: Bool = false) {
+    /// Loads the selected image. When a folder listing or a filter change hides an image only because its file
+    /// has not been read yet, `keepingUnreadImage` lets the running read finish: its completion records the rating,
+    /// then shows the image if it matches the filters or shows the filter message.
+    private func loadSelection(reloadingOpenedImage: Bool = false, keepingUnreadImage: Bool = false) {
+        if keepingUnreadImage, !galleryVisible, session.selectedURL == nil, let load = activeLoad,
+            load.request == request, session.entries.contains(where: { $0.url == load.url && $0.pixelSize == nil })
+        {
+            updateStatus()
+            return
+        }
         loadTask?.cancel()
         prefetchTask?.cancel()
         request += 1
@@ -719,6 +730,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let access = url == openedURL ? fileAccess : folderAccess
         let generation = cacheGeneration
         let store = imageStore
+        activeLoad = (url, currentRequest)
         loadTask = Task { [weak self] in
             do {
                 let loaded = try await store.load(at: url, generation: generation, access: access) { [weak self] in
@@ -728,6 +740,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     }
                 }
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
+                self.activeLoad = nil
                 self.session.updateEntry(loaded.details.entry)
                 guard self.session.selectedURL == url else {
                     self.loadSelection()
@@ -743,6 +756,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
+                self.activeLoad = nil
+                // A filter may have hidden the image while its read was kept running.
+                guard self.session.selectedURL == url else {
+                    self.loadSelection()
+                    return
+                }
                 self.canvas.image = nil
                 self.canvas.showMessage(
                     "Can’t open this file.", detail: error.localizedDescription,
@@ -818,7 +837,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         browse.toolTip = browseLabel
         browse.setAccessibilityLabel(browseLabel)
         if galleryVisible, let folderAccess {
-            let readingDetails = readingDetails && session.entries.contains(where: \.metadataPending)
             gallery.update(
                 images: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 folderAccess: folderAccess,
@@ -901,7 +919,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         session.reconcileSelection()
         updateStatus()
         if session.selectedURL != previous || (session.selectedURL == nil && !session.entries.isEmpty) {
-            loadSelection()
+            loadSelection(keepingUnreadImage: true)
         }
         prefetchNeighbor()
     }

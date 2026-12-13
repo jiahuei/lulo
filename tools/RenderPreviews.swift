@@ -120,6 +120,7 @@ enum RenderPreviews {
         try verifyScrollAndOpenDuringScan()
         try verifyFailedRetryAfterListing()
         try verifyOpenedHiddenFileDuringScan()
+        try verifyFilterDuringDirectLoad()
         try verifyRefreshAnimation(fixture: fixture)
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
@@ -1450,7 +1451,7 @@ enum RenderPreviews {
         let newImage = newFolder.appendingPathComponent("new.png")
         try FileManager.default.copyItem(at: fixture, to: newImage)
         let gate = ScanCheckpointGate()
-        let viewer = ViewerController { try gate.contents(of: $0, isCancelled: $1, onListing: $2) }
+        let viewer = ViewerController(discoverContents: gate.contents)
         defer {
             gate.release()
             viewer.window?.close()
@@ -1513,7 +1514,7 @@ enum RenderPreviews {
             Preferences(sort: sort, ascending: sort == .name).save(to: .standard)
             let gate = ScanCheckpointGate()
             let viewer = ViewerController(
-                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+                discoverContents: gate.contents,
                 automaticallyRefresh: false)
             defer {
                 gate.release()
@@ -1592,7 +1593,7 @@ enum RenderPreviews {
             Preferences(sort: .rating, ascending: false, galleryLayout: layout).save(to: .standard)
             let gate = ScanCheckpointGate()
             let viewer = ViewerController(
-                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+                discoverContents: gate.contents,
                 automaticallyRefresh: false)
             defer {
                 gate.release()
@@ -1667,7 +1668,7 @@ enum RenderPreviews {
         Preferences(sort: .rating, ascending: false).save(to: .standard)
         let gate = ScanCheckpointGate(failingScan: 2)
         let viewer = ViewerController(
-            discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+            discoverContents: gate.contents,
             automaticallyRefresh: false)
         defer {
             gate.release()
@@ -1704,8 +1705,34 @@ enum RenderPreviews {
         print("Verified a failed refresh after the listing stops reading details and a retry completes the scan.")
     }
 
+    /// Opens Sort & Filter once to find the checkboxes. They keep the controller as their target after it closes.
+    private static func filterCheckboxes(_ window: NSWindow) throws -> [String: NSButton] {
+        guard let browse = toolbarControl(window, "Browse") as? NSButton else {
+            throw PreviewError.missingFilterControls
+        }
+        browse.performClick(nil)
+        settle()
+        guard
+            let popover = NSApp.windows.first(where: {
+                $0.isVisible && NSStringFromClass(type(of: $0)).contains("Popover")
+            }), let content = popover.contentView
+        else { throw PreviewError.missingFilterControls }
+        let buttons = Dictionary(
+            descendants(content).compactMap { $0 as? NSButton }.map { ($0.title, $0) },
+            uniquingKeysWith: { first, _ in first })
+        browse.performClick(nil)
+        settle()
+        return buttons
+    }
+
+    /// Checks a filter box the way a click does, without waiting for the popover to open.
+    private static func check(_ button: NSButton) {
+        button.state = .on
+        if let action = button.action { NSApp.sendAction(action, to: button.target, from: button) }
+    }
+
     /// Ensures a directly opened symbolic link or hidden file, which the folder listing does not enumerate,
-    /// keeps its decoded rating and the selection while the scan is held after the listing.
+    /// keeps its decoded rating and selection when the scan started before the image was decoded.
     private static func verifyOpenedHiddenFileDuringScan() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1724,10 +1751,9 @@ enum RenderPreviews {
         try makeFixture(at: folder.appendingPathComponent(".hidden.png"), rating: 5)
         Preferences(sort: .name).save(to: .standard)
         for name in ["link.png", ".hidden.png"] {
-            let gate = ScanCheckpointGate()
-            let viewer = ViewerController(
-                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
-                automaticallyRefresh: false)
+            // The first scan reads the folder normally. The second starts when the image opens, before it decodes.
+            let gate = ScanCheckpointGate(ungatedScans: [1], holdsListing: true)
+            let viewer = ViewerController(discoverContents: gate.contents, automaticallyRefresh: false)
             defer {
                 gate.release()
                 viewer.window?.close()
@@ -1738,31 +1764,88 @@ enum RenderPreviews {
                 let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
             else { throw PreviewError.missingWindow }
             window.setContentSize(NSSize(width: 1000, height: 680))
-            viewer.open(folder.appendingPathComponent(name))
-            // Decode the image before the listing appears, declining the folder request.
+            viewer.open(folder)
             try waitForGallery {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                return canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
+                gate.state.finished && collection.numberOfItems(inSection: 0) == 4 && !galleryReadsDetails(gallery)
             }
-            guard viewer.useAuthorizedFolder(FileAccess(url: folder)) else {
-                throw PreviewError.galleryFailed(line: #line)
+            guard let fiveStars = try filterCheckboxes(window)["5 Stars"] else {
+                throw PreviewError.missingFilterControls
             }
+            viewer.open(folder.appendingPathComponent(name))
+            // The scan has listed the files while the image's entry was still a placeholder.
+            // Report the listing only after the image has decoded.
+            try waitForGallery {
+                gate.state.listingHeld && canvas.image != nil && !canvas.isLoading && window.title == name
+            }
+            gate.releaseListing()
+            try waitForGallery { gate.state.paused }
             viewer.toggleGallery()
+            check(fiveStars)
             func selectedLabel() -> String? {
                 collection.selectionIndexPaths.first.flatMap { collection.item(at: $0) }?.imageView?
                     .accessibilityLabel()
             }
+            // Only the opened image's rating is known, so it is the only match until the scan finishes.
             let rated = "\(name), 5 of 5 stars"
             try waitForGallery {
-                gate.state.paused && galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 5
-                    && selectedLabel() == rated
+                galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 1 && selectedLabel() == rated
             }
             gate.release()
-            try waitForGallery { !galleryReadsDetails(gallery) }
+            try waitForGallery { !galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 2 }
             settle()
             guard !gate.state.timedOut, selectedLabel() == rated else { throw PreviewError.galleryFailed(line: #line) }
         }
         print("Verified a directly opened symbolic link and hidden file keep their rating and selection during a scan.")
+    }
+
+    /// Ensures a rating filter checked while a directly opened image is decoding lets the read finish, then shows
+    /// the image if its rating matches or the filter message if it does not, and that opening another file still
+    /// cancels the read.
+    private static func verifyFilterDuringDirectLoad() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let five = folder.appendingPathComponent("five.png")
+        let other = folder.appendingPathComponent("other.png")
+        try makeFixture(at: five, rating: 5)
+        try makeFixture(at: other, rating: 1)
+        let viewer = ViewerController(automaticallyRefresh: false)
+        defer { viewer.window?.close() }
+        guard let window = viewer.window, let root = window.contentView,
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first
+        else { throw PreviewError.missingWindow }
+        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
+            // Decline the folder request, so each image is a single-file session.
+            try waitForGallery(line: line) {
+                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
+                return window.attachedSheet == nil && ready()
+            }
+        }
+        func shows(_ name: String) -> Bool { canvas.image != nil && !canvas.isLoading && window.title == name }
+        viewer.open(other)
+        try waitUntil { shows("other.png") }
+        let boxes = try filterCheckboxes(window)
+        guard let fiveStars = boxes["5 Stars"], let unrated = boxes["Unrated / 0 Stars"] else {
+            throw PreviewError.missingFilterControls
+        }
+        // The rating is unknown until the decode finishes, so the filter hides the image at first.
+        viewer.open(five)
+        check(fiveStars)
+        try waitUntil { shows("five.png") }
+        viewer.open(five)
+        check(unrated)
+        try waitUntil {
+            canvas.image == nil
+                && descendants(canvas).compactMap { $0 as? NSTextField }
+                    .contains { $0.stringValue == "No images match the current filters." }
+        }
+        viewer.open(five)
+        check(fiveStars)
+        viewer.open(other)
+        try waitUntil { shows("other.png") }
+        settle()
+        guard shows("other.png") else { throw PreviewError.galleryFailed(line: #line) }
+        print("Verified a rating filter checked during a direct load lets the read decide whether the image shows.")
     }
 
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
@@ -1775,7 +1858,7 @@ enum RenderPreviews {
         try FileManager.default.copyItem(at: fixture, to: imageURL)
         let gate = ScanCheckpointGate()
         let viewer = ViewerController(
-            discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+            discoverContents: gate.contents,
             automaticallyRefresh: false)
         defer {
             gate.release()
@@ -2177,19 +2260,29 @@ private final class ScanCheckpointGate: @unchecked Sendable {
     private let condition = NSCondition()
     /// The scan, counted from 1, that fails as if the folder could not be read.
     private let failingScan: Int?
+    /// Scans, counted from 1, that run without being held.
+    private let ungatedScans: Set<Int>
+    /// Whether a held scan also waits after listing the files, before it reports them.
+    private let holdsListing: Bool
     private var scans = 0
     private var checks = 0
     private var paused = false
     private var released = false
+    private var listingHeld = false
+    private var listingReleased = false
     private var finished = false
     private var timedOut = false
 
-    init(failingScan: Int? = nil) { self.failingScan = failingScan }
+    init(failingScan: Int? = nil, ungatedScans: Set<Int> = [], holdsListing: Bool = false) {
+        self.failingScan = failingScan
+        self.ungatedScans = ungatedScans
+        self.holdsListing = holdsListing
+    }
 
-    var state: (scans: Int, checks: Int, paused: Bool, finished: Bool, timedOut: Bool) {
+    var state: (scans: Int, checks: Int, listingHeld: Bool, paused: Bool, finished: Bool, timedOut: Bool) {
         condition.lock()
         defer { condition.unlock() }
-        return (scans, checks, paused, finished, timedOut)
+        return (scans, checks, listingHeld, paused, finished, timedOut)
     }
 
     /// Reads a folder like the app, holding the scan at its third cancellation check until released.
@@ -2199,15 +2292,41 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.lock()
         scans += 1
         let fails = scans == failingScan
+        let gated = !ungatedScans.contains(scans)
         condition.unlock()
         defer { finish() }
         if fails { throw CocoaError(.fileReadNoPermission) }
+        guard gated else { return try ImageLoader.contents(of: folder, isCancelled: isCancelled, onListing: onListing) }
         return try ImageLoader.contents(
             of: folder,
             isCancelled: {
                 checkpoint()
                 return isCancelled()
-            }, onListing: onListing)
+            },
+            onListing: { files in
+                if holdsListing { holdListing() }
+                onListing(files)
+            })
+    }
+
+    private func holdListing() {
+        condition.lock()
+        defer { condition.unlock() }
+        listingHeld = true
+        let deadline = Date().addingTimeInterval(15)
+        while !listingReleased {
+            if !condition.wait(until: deadline) {
+                timedOut = true
+                break
+            }
+        }
+    }
+
+    func releaseListing() {
+        condition.lock()
+        defer { condition.unlock() }
+        listingReleased = true
+        condition.broadcast()
     }
 
     func checkpoint() {
@@ -2230,6 +2349,7 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         released = true
+        listingReleased = true
         condition.broadcast()
     }
 
