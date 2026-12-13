@@ -17,19 +17,25 @@ struct DecodedImageCache<Value: Sendable> {
         cachedBytes = 0
     }
 
-    mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
-        let stamp: FileStamp
-        do { stamp = try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
-        if let index = entries.firstIndex(where: { $0.url == url }) {
-            let previous = entries.remove(at: index)
-            if previous.stamp == stamp {
-                entries.append(previous)
-                return previous.value
-            }
-            cachedBytes -= previous.cost
+    mutating func cachedValue(for url: URL, stamp: FileStamp) -> Value? {
+        guard let index = entries.firstIndex(where: { $0.url == url }) else { return nil }
+        let previous = entries.remove(at: index)
+        if previous.stamp == stamp {
+            entries.append(previous)
+            return previous.value
         }
-        let value = try autoreleasepool { try decode() }
-        let cost = byteCost(value)
+        cachedBytes -= previous.cost
+        return nil
+    }
+
+    mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
+        if let index = entries.firstIndex(where: { $0.url == url }) {
+            // Avoid letting a slower decode of an older file version evict a newer cached version.
+            if entries[index].stamp != stamp, (try? FileStamp(url: url)) != stamp {
+                return
+            }
+            cachedBytes -= entries.remove(at: index).cost
+        }
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
         if countLimit > 0 && cost <= byteLimit {
             while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
@@ -38,6 +44,13 @@ struct DecodedImageCache<Value: Sendable> {
             entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
             cachedBytes += cost
         }
+    }
+
+    mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
+        let stamp = try FileStamp.validated(at: url)
+        if let cached = cachedValue(for: url, stamp: stamp) { return cached }
+        let value = try autoreleasepool { try decode() }
+        store(value, for: url, stamp: stamp, byteCost: byteCost(value))
         return value
     }
 
@@ -49,10 +62,14 @@ struct DecodedImageCache<Value: Sendable> {
     }
 }
 
-struct FileStamp: Equatable {
+struct FileStamp: Hashable, Sendable {
     let modified: Date?
     let size: UInt64?
     let fileNumber: UInt64?
+
+    static func validated(at url: URL) throws -> FileStamp {
+        do { return try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
+    }
 
     init(url: URL) throws {
         // URL resource values may be cached on the URL itself; stat afresh on each revisit.
