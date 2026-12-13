@@ -304,9 +304,11 @@ func removalRetainsAnotherSelection() {
     #expect(session.selectedURL == second.url)
 }
 
-private func pending(_ name: String) -> ImageEntry {
+private func pending(_ name: String, created: Double? = nil) -> ImageEntry {
     let url = URL(fileURLWithPath: "/synthetic/\(name)")
-    return ImageEntry(url: url, format: ImageFormat(url: url)!, metadataPending: true)
+    return ImageEntry(
+        url: url, format: ImageFormat(url: url)!, createdAt: created.map(Date.init(timeIntervalSince1970:)),
+        metadataPending: true)
 }
 
 /// Ensures a folder listing shows every file at once, and that a default selection follows the final order.
@@ -371,4 +373,73 @@ func pendingRatingMatchesNoRatingFilter() {
     session.filter = ImageFilter(formats: [.jpeg])
     session.showListing([pending("a.png"), pending("b.jpg"), pending("c.jpg")])
     #expect(names(session) == ["b.jpg", "c.jpg"])
+}
+
+/// Ensures decoding one image during a scan does not move it, so Next continues in the listed order.
+@Test
+func openingImageKeepsListingOrder() {
+    var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+    session.open(nil)
+    session.showListing([pending("a.png"), pending("b.png"), pending("c.png")])
+    #expect(names(session) == ["c.png", "b.png", "a.png"])
+    session.select(URL(fileURLWithPath: "/synthetic/b.png"))
+    session.updateEntry(entry("b.png", rating: 1))
+    #expect(names(session) == ["c.png", "b.png", "a.png"])
+    session.navigate(1)
+    #expect(session.selectedURL?.lastPathComponent == "a.png")
+
+    session.preferences = Preferences(sort: .timeTaken)
+    session.open(nil)
+    session.showListing([pending("a.png", created: 10), pending("b.png", created: 20), pending("c.png", created: 30)])
+    session.select(URL(fileURLWithPath: "/synthetic/b.png"))
+    // The capture date is earlier than every creation date, but the other files' capture dates are unknown.
+    session.updateEntry(entry("b.png", captured: 5, created: 20))
+    #expect(names(session) == ["a.png", "b.png", "c.png"])
+    session.navigate(1)
+    #expect(session.selectedURL?.lastPathComponent == "c.png")
+    session.select(URL(fileURLWithPath: "/synthetic/b.png"))
+    session.replaceEntries([
+        entry("a.png", created: 10), entry("b.png", captured: 5, created: 20), entry("c.png", created: 30),
+    ])
+    #expect(names(session) == ["b.png", "a.png", "c.png"])
+    #expect(session.selectedURL?.lastPathComponent == "b.png")
+}
+
+/// Ensures a listing replaces entries whose metadata is still unknown, such as a directly opened image or an earlier listing.
+@Test
+func listingReplacesPendingEntries() {
+    var session = ViewingSession(preferences: Preferences(sort: .timeTaken))
+    // The directly opened image is not decoded yet, so the listing's creation date applies.
+    session.open(pending("b.png"))
+    session.showListing([pending("a.png", created: 10), pending("b.png", created: 5)])
+    #expect(names(session) == ["b.png", "a.png"])
+    session.filter = ImageFilter(ratings: [0])
+    #expect(session.visibleEntries.isEmpty)
+
+    // A restarted scan lists a file that was replaced after the first listing.
+    session.filter = ImageFilter()
+    session.showListing([pending("a.png", created: 30), pending("b.png", created: 5)])
+    #expect(names(session) == ["b.png", "a.png"])
+    session.showListing([pending("a.png", created: 1), pending("b.png", created: 5)])
+    #expect(names(session) == ["a.png", "b.png"])
+}
+
+/// Ensures a selection that a filter moved during a scan still follows the final order, unless the user chose it.
+@Test
+func filterKeepsSelectionAutomatic() {
+    let files = [entry("a.png", rating: 5), entry("b.png", rating: 1), entry("c.jpg", rating: 3)]
+    let listing = [pending("a.png"), pending("b.png"), pending("c.jpg")]
+    for choosesImage in [false, true] {
+        var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+        session.open(nil)
+        session.showListing(listing)
+        #expect(session.selectedURL == files[2].url)
+        session.filter = ImageFilter(formats: [.png])
+        session.reconcileSelection()
+        #expect(session.selectedURL == files[1].url)
+        if choosesImage { session.select(files[1].url) }
+        session.replaceEntries(files)
+        #expect(names(session) == ["a.png", "b.png"])
+        #expect(session.selectedURL == (choosesImage ? files[1].url : files[0].url))
+    }
 }

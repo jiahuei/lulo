@@ -62,21 +62,23 @@ enum BenchmarkNavigation {
         for index in 1..<1000 {
             try FileManager.default.linkItem(at: first, to: folder.appendingPathComponent("photo\(index).jpg"))
         }
+        #if !BASELINE
+            var listings: [Double] = []
+        #endif
         try measure("folder_metadata_1000_entries", count: 3) {
-            guard try ImageLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
+            #if BASELINE
+                guard try ImageLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
+            #else
+                // Gallery can show tiles once the files are listed, before the metadata reads finish.
+                let start = ContinuousClock.now
+                let contents = try ImageLoader.contents(
+                    of: folder, onListing: { _ in listings.append(milliseconds(start.duration(to: .now))) })
+                guard contents.images.count == 1000, !contents.images.contains(where: \.metadataPending) else {
+                    throw BenchmarkError.invalidSelection
+                }
+            #endif
         }
         #if !BASELINE
-            // Gallery can show tiles once the files are listed, before the metadata reads finish.
-            var listings: [Double] = []
-            for _ in 0..<3 {
-                let start = ContinuousClock.now
-                _ = try ImageLoader.contents(
-                    of: folder,
-                    onListing: { _ in
-                        let elapsed = start.duration(to: .now).components
-                        listings.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
-                    })
-            }
             print("folder_listing_1000_entries: milliseconds=\(listings); median=\(listings.sorted()[1])")
             try measure("folder_cancel_after_20_ms", count: 3) {
                 let deadline = ContinuousClock.now + .milliseconds(20)
@@ -93,11 +95,15 @@ enum BenchmarkNavigation {
         for _ in 0..<count {
             let start = ContinuousClock.now
             try autoreleasepool { try work() }
-            let elapsed = start.duration(to: .now).components
-            samples.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+            samples.append(milliseconds(start.duration(to: .now)))
         }
         let sorted = samples.sorted()
         print("\(name): milliseconds=\(samples); median=\(sorted[sorted.count / 2]); max=\(sorted.last!)")
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        let components = duration.components
+        return Double(components.seconds) * 1000 + Double(components.attoseconds) / 1e15
     }
 
     private enum BenchmarkError: Error { case invalidSelection, invalidImage }

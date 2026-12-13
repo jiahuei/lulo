@@ -117,6 +117,8 @@ enum RenderPreviews {
         try verifyGallery(fixture: fixture, output: output)
         try verifyPreviewRetention()
         try verifyTilesBeforeMetadata()
+        try verifyScrollAndOpenDuringScan()
+        try verifyFailedRetryAfterListing()
         try verifyRefreshAnimation(fixture: fixture)
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
@@ -1447,15 +1449,7 @@ enum RenderPreviews {
         let newImage = newFolder.appendingPathComponent("new.png")
         try FileManager.default.copyItem(at: fixture, to: newImage)
         let gate = ScanCheckpointGate()
-        let viewer = ViewerController { folder, isCancelled, onListing in
-            defer { gate.finish() }
-            return try ImageLoader.contents(
-                of: folder,
-                isCancelled: {
-                    gate.checkpoint()
-                    return isCancelled()
-                }, onListing: onListing)
-        }
+        let viewer = ViewerController { try gate.contents(of: $0, isCancelled: $1, onListing: $2) }
         defer {
             gate.release()
             viewer.window?.close()
@@ -1518,15 +1512,8 @@ enum RenderPreviews {
             Preferences(sort: sort, ascending: sort == .name).save(to: .standard)
             let gate = ScanCheckpointGate()
             let viewer = ViewerController(
-                discoverContents: { folder, isCancelled, onListing in
-                    defer { gate.finish() }
-                    return try ImageLoader.contents(
-                        of: folder,
-                        isCancelled: {
-                            gate.checkpoint()
-                            return isCancelled()
-                        }, onListing: onListing)
-                }, automaticallyRefresh: false)
+                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+                automaticallyRefresh: false)
             defer {
                 gate.release()
                 viewer.window?.close()
@@ -1542,16 +1529,9 @@ enum RenderPreviews {
                 while !ready() && Date() < deadline { settle() }
                 guard ready() else { throw PreviewError.galleryFailed(line: line) }
             }
-            func tiles() -> [GalleryThumbnailView] {
-                (0..<collection.numberOfItems(inSection: 0)).compactMap {
-                    collection.item(at: IndexPath(item: $0, section: 0))?.imageView as? GalleryThumbnailView
-                }
-            }
+            func tiles() -> [GalleryThumbnailView] { galleryTiles(collection) }
             func labels() -> [String?] { tiles().map { $0.accessibilityLabel() } }
-            func readsDetails() -> Bool {
-                descendants(gallery).compactMap { $0 as? NSTextField }
-                    .contains { $0.stringValue.contains("reading details") }
-            }
+            func readsDetails() -> Bool { galleryReadsDetails(gallery) }
             viewer.open(folder)
             let names = sort == .name ? ["a.png", "b.png", "c.png"] : ["c.png", "b.png", "a.png"]
             try waitUntil {
@@ -1577,6 +1557,154 @@ enum RenderPreviews {
         print("Verified folder tiles and thumbnails before metadata, then ratings, final order, and selection.")
     }
 
+    /// The tiles that Gallery currently displays, in order.
+    private static func galleryTiles(_ collection: NSCollectionView) -> [GalleryThumbnailView] {
+        (0..<collection.numberOfItems(inSection: 0)).compactMap {
+            collection.item(at: IndexPath(item: $0, section: 0))?.imageView as? GalleryThumbnailView
+        }
+    }
+
+    /// Whether Gallery's count says that metadata is still being read, in Preview or Rows.
+    private static func galleryReadsDetails(_ gallery: GalleryView) -> Bool {
+        descendants(gallery).compactMap { $0 as? NSTextField }
+            .contains { $0.stringValue.lowercased().contains("reading details") }
+    }
+
+    /// Ensures metadata arriving after the tiles keeps a scrolled-away position in Preview and Rows,
+    /// and that an image opened during the scan stays open when the final order puts another image first.
+    private static func verifyScrollAndOpenDuringScan() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let saved = Preferences(defaults: .standard)
+        defer {
+            saved.save(to: .standard)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        // The listing sorts by name, putting image47 first. The ratings put image00 first.
+        for index in 0..<48 {
+            let name = String(format: "image%02d.png", index)
+            try makeFixture(at: folder.appendingPathComponent(name), rating: index == 0 ? 5 : index % 4 + 1)
+        }
+        for (layout, opensImage) in [(GalleryLayout.preview, false), (.rows, false), (.preview, true)] {
+            Preferences(sort: .rating, ascending: false, galleryLayout: layout).save(to: .standard)
+            let gate = ScanCheckpointGate()
+            let viewer = ViewerController(
+                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+                automaticallyRefresh: false)
+            defer {
+                gate.release()
+                viewer.window?.close()
+            }
+            guard let window = viewer.window, let root = window.contentView,
+                let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
+                let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
+            else { throw PreviewError.missingWindow }
+            window.setContentSize(NSSize(width: 1000, height: 680))
+            func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
+                let deadline = Date().addingTimeInterval(12)
+                while !ready() && Date() < deadline { settle() }
+                guard ready() else { throw PreviewError.galleryFailed(line: line) }
+            }
+            viewer.open(folder)
+            try waitUntil {
+                gate.state.paused && galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 48
+            }
+            guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)],
+                galleryTiles(collection).first?.accessibilityLabel() == "image47.png"
+            else { throw PreviewError.galleryFailed(line: #line) }
+            if opensImage {
+                viewer.toggleGallery()
+                try waitUntil { window.title == "image47.png" }
+                gate.release()
+                try waitUntil { gate.state.finished }
+                settle()
+                guard window.title == "image47.png", !gate.state.timedOut else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
+                viewer.toggleGallery()
+                try waitUntil { !galleryReadsDetails(gallery) && !collection.selectionIndexPaths.isEmpty }
+                // image47 has 4 stars and follows image00, which has 5.
+                guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
+                continue
+            }
+            collection.scrollToVisible(NSRect(x: 0, y: collection.bounds.maxY - 1, width: 1, height: 1))
+            settle()
+            let position = collection.visibleRect.minY
+            func selectionVisible() -> Bool {
+                collection.selectionIndexPaths.contains {
+                    collection.layoutAttributesForItem(at: $0)?.frame.intersects(collection.visibleRect) == true
+                }
+            }
+            guard position > 0, !selectionVisible() else { throw PreviewError.galleryFailed(line: #line) }
+            gate.release()
+            // The final order ends with the one-star images, the last of which is image04.
+            try waitUntil {
+                !galleryReadsDetails(gallery)
+                    && galleryTiles(collection).last?.accessibilityLabel() == "image04.png, 1 of 5 stars"
+            }
+            settle()
+            // The default selection moved to image00, which is now first and still out of view.
+            guard !gate.state.timedOut, abs(collection.visibleRect.minY - position) < 1, !selectionVisible(),
+                collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
+            else { throw PreviewError.galleryFailed(line: #line) }
+        }
+        print("Verified metadata keeps a scrolled-away Gallery position and an image opened during the scan.")
+    }
+
+    /// Ensures a refresh that fails after the listing appeared stops reporting progress,
+    /// and that the next successful refresh shows the final order and ratings.
+    private static func verifyFailedRetryAfterListing() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let saved = Preferences(defaults: .standard)
+        defer {
+            saved.save(to: .standard)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for (name, rating) in [("a", 3), ("b", 1), ("c", 2)] {
+            try makeFixture(at: folder.appendingPathComponent("\(name).png"), rating: rating)
+        }
+        Preferences(sort: .rating, ascending: false).save(to: .standard)
+        let gate = ScanCheckpointGate(failingScan: 2)
+        let viewer = ViewerController(
+            discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+            automaticallyRefresh: false)
+        defer {
+            gate.release()
+            viewer.window?.close()
+        }
+        guard let window = viewer.window, let root = window.contentView,
+            let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
+            let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.missingWindow }
+        window.setContentSize(NSSize(width: 1000, height: 680))
+        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
+            let deadline = Date().addingTimeInterval(12)
+            while !ready() && Date() < deadline { settle() }
+            guard ready() else { throw PreviewError.galleryFailed(line: line) }
+        }
+        func labels() -> [String?] { galleryTiles(collection).map { $0.accessibilityLabel() } }
+        viewer.open(folder)
+        try waitUntil { gate.state.paused && galleryReadsDetails(gallery) && labels() == ["c.png", "b.png", "a.png"] }
+        // The refresh cancels the held scan, then fails to read the folder.
+        viewer.refreshImages()
+        gate.release()
+        try waitUntil { gate.state.scans == 2 && !galleryReadsDetails(gallery) }
+        settle()
+        guard labels() == ["c.png", "b.png", "a.png"], !galleryReadsDetails(gallery), gate.state.scans == 2 else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        viewer.refreshImages()
+        try waitUntil {
+            !galleryReadsDetails(gallery)
+                && labels() == ["a.png, 3 of 5 stars", "c.png, 2 of 5 stars", "b.png, 1 of 5 stars"]
+        }
+        guard !gate.state.timedOut, gate.state.scans == 3 else { throw PreviewError.galleryFailed(line: #line) }
+        print("Verified a failed refresh after the listing stops reading details and a retry completes the scan.")
+    }
+
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
     /// and returns to its idle frame after the scan/load finish, without retaining selected styling.
     private static func verifyRefreshAnimation(fixture: URL) throws {
@@ -1587,14 +1715,8 @@ enum RenderPreviews {
         try FileManager.default.copyItem(at: fixture, to: imageURL)
         let gate = ScanCheckpointGate()
         let viewer = ViewerController(
-            discoverContents: { folder, isCancelled, onListing in
-                try ImageLoader.contents(
-                    of: folder,
-                    isCancelled: {
-                        gate.checkpoint()
-                        return isCancelled()
-                    }, onListing: onListing)
-            }, automaticallyRefresh: false)
+            discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+            automaticallyRefresh: false)
         defer {
             gate.release()
             viewer.window?.close()
@@ -1993,16 +2115,39 @@ enum RenderPreviews {
 // NSCondition protects every state access shared by the UI harness and the discovery worker.
 private final class ScanCheckpointGate: @unchecked Sendable {
     private let condition = NSCondition()
+    /// The scan, counted from 1, that fails as if the folder could not be read.
+    private let failingScan: Int?
+    private var scans = 0
     private var checks = 0
     private var paused = false
     private var released = false
     private var finished = false
     private var timedOut = false
 
-    var state: (checks: Int, paused: Bool, finished: Bool, timedOut: Bool) {
+    init(failingScan: Int? = nil) { self.failingScan = failingScan }
+
+    var state: (scans: Int, checks: Int, paused: Bool, finished: Bool, timedOut: Bool) {
         condition.lock()
         defer { condition.unlock() }
-        return (checks, paused, finished, timedOut)
+        return (scans, checks, paused, finished, timedOut)
+    }
+
+    /// Reads a folder like the app, holding the scan at its third cancellation check until released.
+    func contents(
+        of folder: URL, isCancelled: @Sendable () -> Bool, onListing: (ImageLoader.FolderContents) -> Void
+    ) throws -> ImageLoader.FolderContents {
+        condition.lock()
+        scans += 1
+        let fails = scans == failingScan
+        condition.unlock()
+        defer { finish() }
+        if fails { throw CocoaError(.fileReadNoPermission) }
+        return try ImageLoader.contents(
+            of: folder,
+            isCancelled: {
+                checkpoint()
+                return isCancelled()
+            }, onListing: onListing)
     }
 
     func checkpoint() {

@@ -52,6 +52,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var refreshRequest = 0
     /// Whether a scan of the current folder has finished, so every entry has its metadata.
     private var folderScanned = false
+    /// Whether Gallery shows a listing whose metadata a running scan is still reading.
+    private var readingDetails = false
     typealias DiscoverContents = @Sendable (
         URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (ImageLoader.FolderContents) -> Void
     ) throws -> ImageLoader.FolderContents
@@ -455,7 +457,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let isFolder = values?.isDirectory == true && values?.isPackage != true
         beginSession()
         let access = FileAccess(url: url)
-        session.open(isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0) })
+        // The opened image's metadata is unknown until it is decoded, so a folder listing must not override it.
+        session.open(
+            isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
         for button in ratingButtons + formatButtons { button.state = .off }
         info.state = .off
         info.setAccessibilityLabel("Show metadata")
@@ -469,6 +473,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let parent = url.deletingLastPathComponent().standardizedFileURL
         if let access = folderAccess, !access.url.hasSamePath(as: parent) { folderAccess = nil }
         do { _ = try ImageLoader.validateFormat(url) } catch {
+            resolveUnreadable(url)
             canvas.image = nil
             canvas.showMessage(
                 "Can’t open this file.", detail: error.localizedDescription,
@@ -538,6 +543,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         folderAccess = access
         folderScanned = false
+        readingDetails = false
         startMonitoring()
         discoverFolder()
         return true
@@ -601,6 +607,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let opened = session.entries.first(where: { $0.url == openedURL })
         let openedAccess = fileAccess
         let discover = discoverContents
+        // Only the first scan of a folder shows its listing. A refresh keeps the current tiles until it finishes.
+        let showsListing = !folderScanned
+        // The delay counts from the start of the scan, so a scan that finishes within it appears once, complete.
+        let listingDeadline = ContinuousClock.now + .milliseconds(100)
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation else { return }
@@ -612,11 +622,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
             let result = Result {
                 var contents = try discover(access.url, { operation.isCancelled }) { files in
-                    let added = omitsOpened(files) ? [opened].compactMap { $0 } : []
-                    let listing = (images: files.images + added, folders: files.folders)
+                    guard showsListing else { return }
+                    var images = files.images
+                    if let opened, omitsOpened(files) { images.append(opened) }
+                    let listing = (images: images, folders: files.folders)
                     _ = Task { @MainActor [weak self] in
-                        // A short scan finishes first, so a small folder appears once, with its metadata.
-                        try? await Task.sleep(for: .milliseconds(100))
+                        try? await Task.sleep(until: listingDeadline, clock: .continuous)
                         guard let self, self.session.generation == generation, !operation.isCancelled,
                             !self.folderScanned
                         else { return }
@@ -624,7 +635,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     }
                 }
                 if let opened, omitsOpened(contents) {
-                    contents.images.append((try? ImageLoader.details(at: opened.url).entry) ?? opened)
+                    // A finished scan has no pending entries. An unreadable opened image counts as unrated.
+                    let unread = ImageEntry(url: opened.url, format: opened.format, createdAt: opened.createdAt)
+                    contents.images.append(
+                        (try? ImageLoader.details(at: opened.url).entry) ?? (opened.metadataPending ? unread : opened))
                 }
                 return contents
             }
@@ -637,6 +651,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     case .success(let contents):
                         self.show(contents, scanned: true)
                     case .failure:
+                        // No scan is left to read the listed files' metadata.
+                        self.readingDetails = false
                         self.updateStatus()
                         self.status.stringValue = "Folder could not be read. Refresh to try again."
                     }
@@ -657,6 +673,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let selected = session.selectedURL
         if scanned { session.replaceEntries(contents.images) } else { session.showListing(contents.images) }
         folderScanned = scanned
+        readingDetails = !scanned
         // Store the default folder selection.
         // Otherwise a later refresh that adds an image moves the selection to that image.
         if scanned, galleryVisible, selectedFolder == nil, session.selectedURL == nil {
@@ -722,6 +739,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
+                self.resolveUnreadable(url)
+                guard self.session.selectedURL == url else {
+                    self.loadSelection()
+                    return
+                }
                 self.canvas.image = nil
                 self.canvas.showMessage(
                     "Can’t open this file.", detail: error.localizedDescription,
@@ -730,6 +752,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
         }
         updateStatus()
+    }
+
+    /// An image that cannot be decoded has no metadata to wait for, so it sorts and filters as unrated.
+    private func resolveUnreadable(_ url: URL) {
+        guard let entry = session.entries.first(where: { $0.url == url }), entry.metadataPending else { return }
+        session.updateEntry(ImageEntry(url: entry.url, format: entry.format, createdAt: entry.createdAt))
     }
 
     private func prefetchNeighbor() {
@@ -797,7 +825,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         browse.toolTip = browseLabel
         browse.setAccessibilityLabel(browseLabel)
         if galleryVisible, let folderAccess {
-            let readingDetails = !folderScanned && session.entries.contains(where: \.metadataPending)
+            let readingDetails = readingDetails && session.entries.contains(where: \.metadataPending)
             gallery.update(
                 images: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 folderAccess: folderAccess,
@@ -937,6 +965,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         manualRefresh = false
         refreshingFolder = false
         folderScanned = false
+        readingDetails = false
         refreshRequest += 1
         presentationKey = ""
         background.setImages(nil)
