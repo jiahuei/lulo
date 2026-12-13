@@ -90,6 +90,16 @@ func movieSampleTimes() {
     }
 }
 
+/// Ensures poster timing stays near 10% for short clips and never shifts by more than half a second.
+@Test
+func moviePosterTolerance() throws {
+    for (duration, expected) in [(0.5, 0.025), (10.0, 0.5), (120.0, 0.5)] {
+        let times = MovieLoader.sampleTimes(CMTime(seconds: duration, preferredTimescale: 600))
+        let first = try #require(times.first)
+        #expect(MovieLoader.posterTolerance(at: first).seconds == expected)
+    }
+}
+
 /// Ensures adding motion reuses the still, accounts for every frame and respects byte and refresh limits.
 @Test
 func movieAnimationCache() async throws {
@@ -167,30 +177,4 @@ func cancelledMovieAnimationKeepsPoster() async throws {
     #expect(retained.image === poster.image)
     #expect(retained.frames.count == 1)
     #expect(await loader.cachedBytes == poster.byteCost)
-}
-
-/// Ensures an uncached photo can finish during movie extraction, even with a single photo worker.
-@Test
-func photoLoadsWhileMovieIsSuspended() async throws {
-    let movie = try movieFixture()
-    let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
-    try fixture(at: photo)
-    defer { try? FileManager.default.removeItem(at: photo) }
-    let started = AsyncStream<Void>.makeStream()
-    let loader = ThumbnailLoader(
-        maxConcurrentDecodes: 1,
-        decodeMovie: { _, _, _ in
-            started.continuation.yield()
-            try await Task.sleep(for: .seconds(5))
-            Issue.record("The photo waited for the movie to finish")
-            throw CancellationError()
-        },
-        decode: { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) })
-    let request = Task { try await loader.load(at: movie, access: FileAccess(url: movie)) }
-    defer { request.cancel() }
-    for await _ in started.stream { break }
-    let thumbnail = try await loader.load(at: photo, access: FileAccess(url: photo))
-    #expect(thumbnail.image.width == 12)
-    request.cancel()
-    await #expect(throws: CancellationError.self) { try await request.value }
 }

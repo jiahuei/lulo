@@ -574,3 +574,165 @@ func staleFileVersionDecodeDoesNotEvictNewerCachedVersion() async throws {
     #expect(reused.image === newer.image)
     #expect(gate.decodedURLs.count == 2)
 }
+
+private enum DecodeEvent: Equatable {
+    case queued
+    case started(URL)
+    case animation(URL)
+}
+
+/// Ensures movies use at most three of four slots, photos can pass a waiting movie, and total work stays bounded.
+@Test
+func mixedThumbnailConcurrencyLimit() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movies = (0..<4).map { folder.appendingPathComponent("\($0).mov") }
+    for movie in movies { try Data().write(to: movie) }
+    let photos = ["a.png", "b.png"].map { folder.appendingPathComponent($0) }
+    for photo in photos { try fixture(at: photo) }
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photos[0]))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let finishMovies = AsyncStream<Void>.makeStream()
+    let photoGate = DecodeGate()
+    defer {
+        finishMovies.continuation.finish()
+        photoGate.release(2)
+    }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 4, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, _, _ in
+            events.continuation.yield(.started(url))
+            for await _ in finishMovies.stream { break }
+            return poster
+        },
+        decode: { url in
+            events.continuation.yield(.started(url))
+            photoGate.enter(url)
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let access = FileAccess(url: folder)
+    var requests: [Task<LoadedThumbnail, Error>] = []
+    for movie in movies.prefix(3) {
+        requests.append(Task { try await loader.load(at: movie, access: access) })
+        try #require(await next.next() == .started(movie))
+    }
+    let waitingMovie = Task { try await loader.load(at: movies[3], access: access) }
+    try #require(await next.next() == .queued)
+    let firstPhoto = Task { try await loader.load(at: photos[0], access: access) }
+    try #require(await next.next() == .started(photos[0]))
+    let secondPhoto = Task { try await loader.load(at: photos[1], access: access) }
+    try #require(await next.next() == .queued)
+    photoGate.release(2)
+    _ = try await firstPhoto.value
+    try #require(await next.next() == .started(photos[1]))
+    _ = try await secondPhoto.value
+    finishMovies.continuation.finish()
+    for request in requests { _ = try await request.value }
+    _ = try await waitingMovie.value
+    #expect(await next.next() == .started(movies[3]))
+}
+
+/// Ensures a single slot serves photos and movie posters in order, then adds motion to the cached poster.
+@Test
+func thumbnailsPrecedeAnimation() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = folder.appendingPathComponent("first.mov")
+    let other = folder.appendingPathComponent("other.mov")
+    let photo = folder.appendingPathComponent("image.png")
+    for url in [movie, other] { try Data().write(to: url) }
+    try fixture(at: photo)
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photo))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let resume = AsyncStream<Void>.makeStream()
+    defer { resume.continuation.finish() }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 1, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, still, animated in
+            if animated {
+                events.continuation.yield(.animation(url))
+                let cached = try #require(still)
+                return LoadedThumbnail(image: cached.image, additionalFrames: [poster.image])
+            }
+            events.continuation.yield(.started(url))
+            if url == movie { for await _ in resume.stream { break } }
+            return poster
+        },
+        decode: { url in
+            events.continuation.yield(.started(url))
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let access = FileAccess(url: folder)
+    let first = Task { try await loader.load(at: movie, access: access) }
+    try #require(await next.next() == .started(movie))
+    let animation = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
+    try #require(await next.next() == .queued)
+    let firstPhoto = Task { try await loader.load(at: photo, access: access) }
+    try #require(await next.next() == .queued)
+    let otherPoster = Task { try await loader.load(at: other, access: access) }
+    try #require(await next.next() == .queued)
+    let duplicate = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
+    try #require(await next.next() == .queued)
+    resume.continuation.finish()
+    let still = try await first.value
+    _ = try await firstPhoto.value
+    _ = try await otherPoster.value
+    let animated = try await animation.value
+    let shared = try await duplicate.value
+    events.continuation.finish()
+    #expect(await next.next() == .started(photo))
+    #expect(await next.next() == .started(other))
+    #expect(await next.next() == .animation(movie))
+    #expect(await next.next() == nil)
+    #expect(still.frames.count == 1 && animated.frames.count == 2)
+    #expect(animated.image === still.image && shared.frames.last === animated.frames.last)
+}
+
+/// Ensures a cancelled movie releases its slot, skips cancelled waiters and lets a second caller retry.
+@Test
+func cancelledMovieReleasesSharedSlot() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movies = ["a.mov", "b.mov", "c.mov"].map { folder.appendingPathComponent($0) }
+    for movie in movies { try Data().write(to: movie) }
+    let photo = folder.appendingPathComponent("image.png")
+    try fixture(at: photo)
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photo))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let resume = AsyncStream<Void>.makeStream()
+    defer { resume.continuation.finish() }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 2, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, _, _ in
+            events.continuation.yield(.started(url))
+            if url == movies[0] {
+                for await _ in resume.stream { break }
+                try Task.checkCancellation()
+            }
+            return poster
+        },
+        decode: { _ in poster })
+    let access = FileAccess(url: folder)
+    let active = Task { try await loader.load(at: movies[0], access: access) }
+    try #require(await next.next() == .started(movies[0]))
+    let cancelled = Task { try await loader.load(at: movies[1], access: access) }
+    try #require(await next.next() == .queued)
+    let remaining = Task { try await loader.load(at: movies[2], access: access) }
+    try #require(await next.next() == .queued)
+    let sameMovie = Task { try await loader.load(at: movies[0], access: access) }
+    try #require(await next.next() == .queued)
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    active.cancel()
+    resume.continuation.finish()
+    await #expect(throws: CancellationError.self) { try await active.value }
+    _ = try await remaining.value
+    _ = try await sameMovie.value
+    events.continuation.finish()
+    #expect(await next.next() == .started(movies[2]))
+    #expect(await next.next() == .started(movies[0]))
+    #expect(await next.next() == nil)
+}

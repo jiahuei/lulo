@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreGraphics
 import Foundation
 
 public enum MovieLoader {
@@ -14,32 +15,39 @@ public enum MovieLoader {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 320, height: 320)
-        // The default infinite tolerances can return the same keyframe for all five requests.
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
+        // Only the poster can use a nearby frame. Later samples must not snap to the same keyframe.
+        func frame(at time: CMTime, tolerance: CMTime = .zero) async throws -> CGImage {
+            try Task.checkCancellation()
+            generator.requestedTimeToleranceBefore = tolerance
+            generator.requestedTimeToleranceAfter = tolerance
+            return try await generator.image(at: time).image
+        }
         let duration = try? await asset.load(.duration)
-        try Task.checkCancellation()
         let times = duration.map(sampleTimes) ?? []
         var thumbnail: LoadedThumbnail
         if let still {
             thumbnail = still
-        } else if let first = times.first, let frame = try? await generator.image(at: first) {
-            thumbnail = LoadedThumbnail(image: frame.image)
+        } else if let first = times.first,
+            let image = try? await frame(at: first, tolerance: posterTolerance(at: first))
+        {
+            thumbnail = LoadedThumbnail(image: image)
         } else {
-            try Task.checkCancellation()
-            let frame = try await generator.image(at: .zero)
-            thumbnail = LoadedThumbnail(image: frame.image)
+            thumbnail = LoadedThumbnail(image: try await frame(at: .zero))
         }
         if animated {
             var frames: [CGImage] = []
             for time in times.dropFirst() {
-                try Task.checkCancellation()
-                if let frame = try? await generator.image(at: time) { frames.append(frame.image) }
+                if let image = try? await frame(at: time) { frames.append(image) }
             }
             thumbnail.additionalFrames = frames
         }
         try Task.checkCancellation()
         return thumbnail
+    }
+
+    /// Allow up to half a second either way, keeping the poster within 5–15% of a short movie.
+    static func posterTolerance(at first: CMTime) -> CMTime {
+        min(CMTime(value: 1, timescale: 2), CMTimeMultiplyByRatio(first, multiplier: 1, divisor: 2))
     }
 
     static func sampleTimes(_ duration: CMTime) -> [CMTime] {
