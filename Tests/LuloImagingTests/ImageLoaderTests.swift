@@ -7,8 +7,7 @@ import UniformTypeIdentifiers
 @testable import LuloImaging
 
 private func withFolder(_ work: (URL) throws -> Void) throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     try work(folder)
 }
@@ -138,7 +137,7 @@ func thumbnailFailures() throws {
         let corrupt = folder.appendingPathComponent("corrupt.jpg")
         try Data().write(to: corrupt)
         for name in ["corrupt.jpg", "missing.png", "unsupported.raw"] {
-            #expect(throws: ImageLoadError.self) { try ImageLoader.thumbnail(at: folder.appendingPathComponent(name)) }
+            #expect(throws: MediaLoadError.self) { try ImageLoader.thumbnail(at: folder.appendingPathComponent(name)) }
         }
         let valid = folder.appendingPathComponent("valid.png")
         try fixture(at: valid)
@@ -149,8 +148,7 @@ func thumbnailFailures() throws {
 /// Ensures a cancelled gallery request is skipped and the decoder remains usable for the next request.
 @Test
 func cancelledThumbnailRequest() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let loader = ThumbnailLoader()
     let access = FileAccess(url: folder)
@@ -173,7 +171,7 @@ func embeddedRatingAndSidecarExclusion() throws {
         try fixture(at: url, type: .jpeg, rating: 4)
         try Data("<xmp:Rating>1</xmp:Rating>".utf8).write(to: folder.appendingPathComponent("rated.xmp"))
         #expect(try ImageLoader.details(at: url).entry.rating == 4)
-        let entries = try ImageLoader.discover(in: folder)
+        let entries = try MediaLoader.discover(in: folder)
         #expect(entries.count == 1)
         #expect(entries.first?.rating == 4)
     }
@@ -192,15 +190,15 @@ func folderDiscoveryAndRecoverableErrors() throws {
         try FileManager.default.createSymbolicLink(
             at: folder.appendingPathComponent("link.png"),
             withDestinationURL: folder.appendingPathComponent("valid.png"))
-        let entries = try ImageLoader.discover(in: folder)
+        let entries = try MediaLoader.discover(in: folder)
         #expect(Set(entries.map { $0.url.lastPathComponent }) == ["valid.png", "corrupt.jpg"])
         #expect(
             entries.first(where: { $0.url.lastPathComponent == "valid.png" })?.url
                 == folder.appendingPathComponent("valid.png"))
-        #expect(throws: ImageLoadError.self) {
+        #expect(throws: MediaLoadError.self) {
             try ImageLoader.decode(at: folder.appendingPathComponent("corrupt.jpg"))
         }
-        #expect(throws: ImageLoadError.self) {
+        #expect(throws: MediaLoadError.self) {
             try ImageLoader.decode(at: folder.appendingPathComponent("missing.jpg"))
         }
         do {
@@ -222,15 +220,15 @@ func galleryFolderDiscovery() throws {
         let link = root.appendingPathComponent("shortcut")
         try manager.createSymbolicLink(at: link, withDestinationURL: album)
         try fixture(at: album.appendingPathComponent("nested.png"))
-        let contents = try ImageLoader.contents(of: root)
+        let contents = try MediaLoader.contents(of: root)
         #expect(contents.folders.map(\.lastPathComponent) == ["Album2", "Album10"])
-        #expect(contents.images.isEmpty)
+        #expect(contents.media.isEmpty)
         let grant = FileAccess(url: root)
         let child = try #require(FileAccess(childFolder: album, of: grant))
         #expect(child.parentAccess === grant)
         #expect(FileAccess(childFolder: link, of: grant) == nil)
         #expect(FileAccess(childFolder: root, of: child) == nil)
-        #expect(try ImageLoader.contents(of: child.url).images.map { $0.url.lastPathComponent } == ["nested.png"])
+        #expect(try MediaLoader.contents(of: child.url).media.map { $0.url.lastPathComponent } == ["nested.png"])
     }
 }
 
@@ -317,7 +315,7 @@ func entryDimensionsAndMetadataLabels(_ orientation: Int) throws {
         try fixture(at: url, type: .jpeg, orientation: orientation)
         let details = try ImageLoader.details(at: url)
         #expect(details.entry.pixelSize == CGSize(width: orientation == 6 ? 8 : 12, height: orientation == 6 ? 12 : 8))
-        #expect(try ImageLoader.discover(in: folder).first?.pixelSize == details.entry.pixelSize)
+        #expect(try MediaLoader.discover(in: folder).first?.pixelSize == details.entry.pixelSize)
         let fields = Dictionary(uniqueKeysWithValues: details.groups.flatMap(\.fields).map { ($0.name, $0.value) })
         #expect(fields["Dimensions"] == "\(details.width) × \(details.height)")
         #expect(fields["File Dimensions"] == nil && fields["Current Dimensions"] == nil)
@@ -344,7 +342,7 @@ func captureDisplayAndSorting(_ offset: String?) throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
         #expect(calendar.component(.day, from: sorted) == 1)
-        #expect(try ImageLoader.discover(in: folder).first?.capturedAt == sorted)
+        #expect(try MediaLoader.discover(in: folder).first?.capturedAt == sorted)
     }
 }
 

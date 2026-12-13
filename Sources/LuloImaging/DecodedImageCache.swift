@@ -29,6 +29,8 @@ struct DecodedImageCache<Value: Sendable> {
     }
 
     mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
+        // A caller with a smaller budget may be able to retain only the poster.
+        guard countLimit > 0, cost <= byteLimit else { return }
         if let index = entries.firstIndex(where: { $0.url == url }) {
             // Avoid letting a slower decode of an older file version evict a newer cached version.
             if entries[index].stamp != stamp, (try? FileStamp(url: url)) != stamp {
@@ -37,13 +39,11 @@ struct DecodedImageCache<Value: Sendable> {
             cachedBytes -= entries.remove(at: index).cost
         }
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
-        if countLimit > 0 && cost <= byteLimit {
-            while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
-                cachedBytes -= entries.removeFirst().cost
-            }
-            entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
-            cachedBytes += cost
+        while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
+            cachedBytes -= entries.removeFirst().cost
         }
+        entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
+        cachedBytes += cost
     }
 
     mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
@@ -62,13 +62,19 @@ struct DecodedImageCache<Value: Sendable> {
     }
 }
 
-struct FileStamp: Hashable, Sendable {
+public struct FileStamp: Hashable, Sendable {
+    /// Swift 6.1 runs this nonisolated async read off the main actor. Keep the grant until it finishes.
+    public static func read(at url: URL, access: FileAccess) async -> Self? {
+        defer { withExtendedLifetime(access) {} }
+        return try? Self(url: url)
+    }
+
     let modified: Date?
     let size: UInt64?
     let fileNumber: UInt64?
 
     static func validated(at url: URL) throws -> FileStamp {
-        do { return try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
+        do { return try FileStamp(url: url) } catch { throw MediaLoadError.unreadable }
     }
 
     init(url: URL) throws {
@@ -76,7 +82,7 @@ struct FileStamp: Hashable, Sendable {
         // Cache pixels and monitor changes for the target while retaining the caller's original URL/grant.
         let attributes = try FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
         // An unresolved (for example dangling) link is not a readable target.
-        guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { throw ImageLoadError.unreadable }
+        guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { throw MediaLoadError.unreadable }
         modified = attributes[.modificationDate] as? Date
         size = (attributes[.size] as? NSNumber)?.uint64Value
         fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value

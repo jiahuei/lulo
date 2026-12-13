@@ -49,21 +49,21 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         menu.addItem(application)
         let file = NSMenuItem()
         file.submenu = NSMenu(title: "File")
-        file.submenu?.addItem(withTitle: "Open…", action: #selector(openImage), keyEquivalent: "o")
+        file.submenu?.addItem(withTitle: "Open…", action: #selector(openMedia), keyEquivalent: "o")
         file.submenu?.addItem(withTitle: "Allow Folder Navigation…", action: #selector(allowFolder), keyEquivalent: "")
-        file.submenu?.addItem(withTitle: "Move to Trash…", action: #selector(trashImage), keyEquivalent: "\u{8}")
+        file.submenu?.addItem(withTitle: "Move to Trash…", action: #selector(trashMedia), keyEquivalent: "\u{8}")
         file.submenu?.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(file)
         let view = NSMenuItem()
         view.submenu = NSMenu(title: "View")
-        view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshImages), keyEquivalent: "r")
+        view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshMedia), keyEquivalent: "r")
         view.submenu?.addItem(withTitle: "Toggle Gallery", action: #selector(toggleGallery), keyEquivalent: "g")
         view.submenu?.addItem(
             withTitle: "Parent Folder", action: #selector(openParentFolder),
             keyEquivalent: "\u{F700}")
-        view.submenu?.addItem(withTitle: "Previous Image", action: #selector(previousImage), keyEquivalent: "[")
-        view.submenu?.addItem(withTitle: "Next Image", action: #selector(nextImage), keyEquivalent: "]")
+        view.submenu?.addItem(withTitle: "Previous File", action: #selector(previousItem), keyEquivalent: "[")
+        view.submenu?.addItem(withTitle: "Next File", action: #selector(nextItem), keyEquivalent: "]")
         view.submenu?.addItem(withTitle: "Toggle Metadata", action: #selector(toggleMetadata), keyEquivalent: "i")
         view.submenu?.addItem(.separator())
         view.submenu?.addItem(withTitle: "as Rows", action: #selector(showRows), keyEquivalent: "1")
@@ -77,29 +77,35 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let blurred = view.submenu?.addItem(
             withTitle: "Blurred Background", action: #selector(toggleBlurredBackground), keyEquivalent: "b")
         blurred?.keyEquivalentModifierMask = [.command, .option]
+        view.submenu?.addItem(
+            withTitle: "Animate Video Thumbnails", action: #selector(toggleVideoThumbnails), keyEquivalent: "")
         menu.addItem(view)
         NSApp.mainMenu = menu
     }
 
-    @objc private func openImage() {
+    @objc private func openMedia() {
         showViewer()
         viewer?.openPanel()
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
         if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
-        if menuItem.action == #selector(trashImage) { return viewer?.canTrashCurrentImage == true }
-        if menuItem.action == #selector(refreshImages) { return viewer?.canRefresh == true }
-        // In Gallery, these commands step through folders as well as images.
-        let item = viewer?.isGalleryVisible == true ? "Item" : "Image"
-        if menuItem.action == #selector(previousImage) { menuItem.title = "Previous \(item)" }
-        if menuItem.action == #selector(nextImage) { menuItem.title = "Next \(item)" }
+        if menuItem.action == #selector(trashMedia) { return viewer?.canTrashCurrentMedia == true }
+        if menuItem.action == #selector(refreshMedia) { return viewer?.canRefresh == true }
+        // In Gallery, these commands step through folders as well as files.
+        let item = viewer?.isGalleryVisible == true ? "Item" : "File"
+        if menuItem.action == #selector(previousItem) { menuItem.title = "Previous \(item)" }
+        if menuItem.action == #selector(nextItem) { menuItem.title = "Next \(item)" }
         if menuItem.action == #selector(showRows) || menuItem.action == #selector(showPreview) {
             let selected = menuItem.action == #selector(showRows) ? GalleryLayout.rows : .preview
             menuItem.state = viewer?.isGalleryVisible == true && viewer?.selectedGalleryLayout == selected ? .on : .off
         }
         if menuItem.action == #selector(largerThumbnails) || menuItem.action == #selector(smallerThumbnails) {
             return viewer?.isGalleryVisible == true
+        }
+        if menuItem.action == #selector(toggleVideoThumbnails) {
+            menuItem.state = viewer?.animatesVideoThumbnails == true ? .on : .off
         }
         if menuItem.action == #selector(toggleBlurredBackground) {
             menuItem.state = viewer?.isBlurredBackground == true ? .on : .off
@@ -111,13 +117,14 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func showPreview() { viewer?.showPreview() }
     @objc private func largerThumbnails() { viewer?.largerThumbnails() }
     @objc private func smallerThumbnails() { viewer?.smallerThumbnails() }
+    @objc private func toggleVideoThumbnails() { viewer?.toggleVideoThumbnails() }
     @objc private func toggleBlurredBackground() { viewer?.toggleBlurredBackground() }
-    @objc private func trashImage() { viewer?.trashCurrentImage() }
-    @objc private func refreshImages() { viewer?.refreshImages() }
+    @objc private func trashMedia() { viewer?.trashCurrentMedia() }
+    @objc private func refreshMedia() { viewer?.refreshMedia() }
     @objc private func allowFolder() { viewer?.allowFolderNavigation() }
     @objc private func openParentFolder() { viewer?.openParentFolder() }
-    @objc private func previousImage() { viewer?.previousImage() }
-    @objc private func nextImage() { viewer?.nextImage() }
+    @objc private func previousItem() { viewer?.previousItem() }
+    @objc private func nextItem() { viewer?.nextItem() }
     @objc private func toggleMetadata() { viewer?.toggleSidebar() }
     @objc private func toggleGallery() { viewer?.toggleGallery() }
 }

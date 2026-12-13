@@ -20,7 +20,11 @@ if [ -n "$benchmark_base" ]; then
         -I "$baseline" -emit-module -emit-object -module-name LuloImaging \
         "$baseline"/Sources/LuloImaging/*.swift \
         -emit-module-path "$baseline/LuloImaging.swiftmodule" -o "$baseline/LuloImaging.o"
-    xcrun swiftc -target "$benchmark_target" -O -swift-version 6 -parse-as-library -D BASELINE -I "$baseline" \
+    baseline_flags=(-D BASELINE)
+    if [ ! -f "$baseline/Sources/LuloImaging/MediaLoader.swift" ]; then
+        baseline_flags+=(-D LEGACY_IMAGE_API)
+    fi
+    xcrun swiftc -target "$benchmark_target" -O -swift-version 6 -parse-as-library "${baseline_flags[@]}" -I "$baseline" \
         tools/BenchmarkNavigation.swift "$baseline/LuloCore.o" "$baseline/LuloImaging.o" \
         -o "$baseline/BenchmarkNavigation"
     echo "BASELINE $benchmark_base"

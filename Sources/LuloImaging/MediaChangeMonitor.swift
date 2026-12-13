@@ -3,7 +3,7 @@ import Foundation
 import LuloCore
 
 /// Watches an authorized folder, or checks just the opened file when sibling access was declined.
-public final class ImageChangeMonitor {
+public final class MediaChangeMonitor {
     private var stream: FSEventStreamRef?
     private var fileTask: Task<Void, Never>?
 
@@ -39,7 +39,7 @@ public final class ImageChangeMonitor {
                         let parent = url.deletingLastPathComponent().standardizedFileURL
                         let isDirectory = flags[index] & UInt32(kFSEventStreamEventFlagItemIsDir) != 0
                         if mustRescan || url == callback.folder
-                            || (parent == callback.folder && (isDirectory || ImageFormat(url: url) != nil))
+                            || (parent == callback.folder && (isDirectory || MediaFormat(url: url) != nil))
                         {
                             callback.onChange()
                             break

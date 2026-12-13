@@ -51,20 +51,20 @@ func verticalGalleryNavigation() {
 /// Ensures the badge counts every checked box, including a fully checked group, and clearing removes the count.
 @Test
 func filterBadgeCountsCheckedValues() {
-    var filter = ImageFilter()
+    var filter = MediaFilter()
     #expect(filter.activeCount == 0)
     filter.ratings = [1, 2]
     #expect(filter.activeCount == 2)
     filter.formats = [.jpeg]
     #expect(filter.activeCount == 3)
     filter.ratings = Set(0...5)
-    filter.formats = Set(ImageFormat.allCases)
-    #expect(filter.activeCount == 6 + ImageFormat.allCases.count)
-    filter = ImageFilter()
+    filter.formats = Set(MediaFormat.allCases)
+    #expect(filter.activeCount == 6 + MediaFormat.allCases.count)
+    filter = MediaFilter()
     #expect(filter.activeCount == 0)
 }
 
-/// Ensures Preview is the default and fallback while either saved layout survives reloads and explicit opens.
+/// Ensures Preview and movie animation default on and saved choices survive reloads and explicit opens.
 @Test(arguments: GalleryLayout.allCases)
 func presentationPreferencesRoundTrip(_ layout: GalleryLayout) throws {
     let name = UUID().uuidString
@@ -72,17 +72,19 @@ func presentationPreferencesRoundTrip(_ layout: GalleryLayout) throws {
     defer { defaults.removePersistentDomain(forName: name) }
     let initial = Preferences(defaults: defaults)
     #expect(initial == Preferences())
+    #expect(initial.animateVideoThumbnails)
     #expect(!initial.blurredBackground && initial.galleryLayout == .preview)
     #expect(initial.rowsTargetHeight == 200 && initial.previewTileSize == 128)
     var saved = initial
     saved.blurredBackground = true
+    saved.animateVideoThumbnails = false
     saved.galleryLayout = layout
     saved.rowsTargetHeight = 120
     saved.previewTileSize = 188
     saved.save(to: defaults)
     #expect(Preferences(defaults: defaults) == saved)
     var session = ViewingSession(preferences: saved)
-    session.open(ImageEntry(url: URL(fileURLWithPath: "/fixture.png"), format: .png))
+    session.open(MediaEntry(url: URL(fileURLWithPath: "/fixture.png"), format: .png))
     #expect(session.preferences == saved)
     defaults.set("unknown", forKey: "galleryLayout")
     defaults.set(-20.0, forKey: "rowsTargetHeight")
@@ -133,28 +135,28 @@ func thumbnailSizesDoNotDriftAtEndpoints() {
     #expect(grid.frames[2].minY - grid.frames[0].maxY == 6)
 }
 
-/// Ensures folders form their own group and images start on a new row below it in both layouts,
+/// Ensures folders form their own group and files start on a new row below it in both layouts,
 /// while galleries without folders, or with only folders, keep their existing geometry.
 @Test
 func foldersFormSeparateGroup() {
     let folders = [1.5, 1.5]
-    let images = [1.5, 0.75, 2]
+    let files = [1.5, 0.75, 2]
     for layout in GalleryLayout.allCases {
         let grouped = GalleryGeometry(
-            aspectRatios: folders + images, width: 944, targetSize: 200, layout: layout,
+            aspectRatios: folders + files, width: 944, targetSize: 200, layout: layout,
             leadingGroupCount: folders.count)
         let folderOnly = GalleryGeometry(aspectRatios: folders, width: 944, targetSize: 200, layout: layout)
-        let imageOnly = GalleryGeometry(aspectRatios: images, width: 944, targetSize: 200, layout: layout)
+        let filesOnly = GalleryGeometry(aspectRatios: files, width: 944, targetSize: 200, layout: layout)
         let top = folderOnly.height + GalleryGeometry.groupSpacing
         #expect(Array(grouped.frames.prefix(folders.count)) == folderOnly.frames)
-        #expect(Array(grouped.frames.dropFirst(folders.count)) == imageOnly.frames.map { $0.offsetBy(dx: 0, dy: top) })
-        #expect(abs(grouped.height - (top + imageOnly.height)) < 0.0001)
-        // Up from the first image moves into the folder group.
+        #expect(Array(grouped.frames.dropFirst(folders.count)) == filesOnly.frames.map { $0.offsetBy(dx: 0, dy: top) })
+        #expect(abs(grouped.height - (top + filesOnly.height)) < 0.0001)
+        // Up from the first file moves into the folder group.
         #expect(grouped.verticalNeighbor(of: folders.count, direction: -1).map { $0 < folders.count } == true)
-        for count in [0, images.count] {
+        for count in [0, files.count] {
             let same = GalleryGeometry(
-                aspectRatios: images, width: 944, targetSize: 200, layout: layout, leadingGroupCount: count)
-            #expect(same.frames == imageOnly.frames && same.height == imageOnly.height)
+                aspectRatios: files, width: 944, targetSize: 200, layout: layout, leadingGroupCount: count)
+            #expect(same.frames == filesOnly.frames && same.height == filesOnly.height)
         }
     }
 }

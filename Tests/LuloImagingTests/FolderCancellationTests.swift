@@ -9,7 +9,7 @@ import Testing
 func cancelledDiscoveryDoesNotEnumerate() {
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     #expect(throws: CancellationError.self) {
-        try ImageLoader.discover(in: missing, isCancelled: { true })
+        try MediaLoader.discover(in: missing, isCancelled: { true })
     }
 }
 
@@ -20,13 +20,13 @@ func discoveryStopsAfterInFlightMetadata(_ count: Int) async throws {
         let operation = BlockOperation()
         let log = ReadLog()
         #expect(throws: CancellationError.self) {
-            try ImageLoader.contents(
+            try MediaLoader.contents(
                 of: folder, isCancelled: { operation.isCancelled },
                 readEntry: { url in
                     log.begin()
                     defer { log.end() }
                     operation.cancel()
-                    return ImageEntry(url: url, format: .jpeg)
+                    return MediaEntry(url: url, format: .jpeg)
                 })
         }
         // Each worker thread can have at most one read in progress when the scan is cancelled.
@@ -44,7 +44,7 @@ func discoveryReadsMetadataInParallel() async throws {
             DispatchQueue.global(qos: .userInitiated).async {
                 continuation.resume(
                     with: Result {
-                        try ImageLoader.contents(
+                        try MediaLoader.contents(
                             of: folder, isCancelled: { false },
                             readEntry: { url in
                                 log.begin()
@@ -52,15 +52,15 @@ func discoveryReadsMetadataInParallel() async throws {
                                 log.waitForOverlap()
                                 let name = url.deletingPathExtension().lastPathComponent
                                 guard let number = Int(name.dropFirst(5)), number != 7 else {
-                                    throw ImageLoadError.unreadable
+                                    throw MediaLoadError.unreadable
                                 }
-                                return ImageEntry(url: url, format: .jpeg, rating: number)
+                                return MediaEntry(url: url, format: .jpeg, rating: number)
                             })
                     })
             }
         }
-        #expect(contents.images.count == 40)
-        for image in contents.images {
+        #expect(contents.media.count == 40)
+        for image in contents.media {
             let name = image.url.deletingPathExtension().lastPathComponent
             #expect(name == "photo\(image.rating ?? 7)")
         }
@@ -69,15 +69,16 @@ func discoveryReadsMetadataInParallel() async throws {
     }
 }
 
-/// Ensures a scan lists every file as pending before it reads any metadata, and returns no pending entries.
+/// Ensures a mixed listing marks only photos pending and reads no movie metadata during the scan.
 @Test
 func discoveryListsFilesBeforeMetadata() async throws {
     try await withPhotos(3) { folder in
         try FileManager.default.createDirectory(
             at: folder.appendingPathComponent("Album", isDirectory: true), withIntermediateDirectories: false)
         let log = ReadLog()
-        var listings: [ImageLoader.FolderContents] = []
-        let contents = try ImageLoader.contents(
+        for name in ["clip.mov", "clip.mp4"] { try Data().write(to: folder.appendingPathComponent(name)) }
+        var listings: [MediaLoader.FolderContents] = []
+        let contents = try MediaLoader.contents(
             of: folder, isCancelled: { false },
             onListing: {
                 #expect(log.total == 0)
@@ -86,23 +87,24 @@ func discoveryListsFilesBeforeMetadata() async throws {
             readEntry: { url in
                 log.begin()
                 defer { log.end() }
-                guard url.lastPathComponent != "photo1.jpg" else { throw ImageLoadError.unreadable }
-                return ImageEntry(url: url, format: .jpeg, rating: 5)
+                guard url.lastPathComponent != "photo1.jpg" else { throw MediaLoadError.unreadable }
+                return MediaEntry(url: url, format: .jpeg, rating: 5)
             })
         let listing = try #require(listings.first)
         #expect(listings.count == 1)
-        #expect(listing.images.allSatisfy { $0.metadataPending })
-        #expect(listing.images.map(\.url) == contents.images.map(\.url))
+        #expect(listing.media.filter(\.metadataPending).map(\.format) == [.jpeg, .jpeg, .jpeg])
+        #expect(Set(listing.media.filter { !$0.metadataPending }.map(\.format)) == [.mov, .mp4])
+        #expect(listing.media.map(\.url) == contents.media.map(\.url))
         #expect(listing.folders.map(\.lastPathComponent) == ["Album"])
         #expect(contents.folders == listing.folders)
         #expect(log.total == 3)
-        #expect(!contents.images.contains { $0.metadataPending })
+        #expect(contents.media.filter { $0.format.isMovie } == listing.media.filter { $0.format.isMovie })
+        #expect(!contents.media.contains { $0.metadataPending })
     }
 }
 
 private func withPhotos(_ count: Int, _ work: (URL) async throws -> Void) async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     for index in 0..<count { try Data().write(to: folder.appendingPathComponent("photo\(index).jpg")) }
     try await work(folder)

@@ -4,12 +4,6 @@ import Testing
 
 @testable import LuloImaging
 
-private func thumbnailTestFolder() throws -> URL {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    return folder
-}
-
 private final class DecodeGate: @unchecked Sendable {
     let starts: AsyncStream<URL>
     private let startsContinuation: AsyncStream<URL>.Continuation
@@ -60,7 +54,7 @@ private final class CancelBox: @unchecked Sendable {
 /// Ensures thumbnails have independent 3 GiB / 50,000-image defaults and reuse decoded pixels.
 @Test
 func thumbnailCacheDefaultsAndReuse() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let loader = ThumbnailLoader()
     let access = FileAccess(url: folder)
@@ -83,7 +77,7 @@ func thumbnailCacheDefaultsAndReuse() async throws {
 /// Ensures thumbnail byte eviction honors recency and oversized entries are returned without being cached.
 @Test
 func thumbnailCacheBudgetAndEviction() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = ["a.png", "b.png", "c.png"].map { folder.appendingPathComponent($0) }
     for url in urls { try fixture(at: url) }
@@ -113,7 +107,7 @@ func thumbnailCacheBudgetAndEviction() async throws {
 /// Ensures changed, deleted, or corrupt files cannot return stale thumbnails and can recover after replacement.
 @Test
 func thumbnailCacheInvalidation() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -127,9 +121,9 @@ func thumbnailCacheInvalidation() async throws {
     #expect(modified.image.width == 8 && modified.image.height == 12)
     #expect(await loader.cachedBytes == modified.image.bytesPerRow * modified.image.height)
     try FileManager.default.removeItem(at: url)
-    await #expect(throws: ImageLoadError.self) { try await loader.load(at: url, access: access) }
+    await #expect(throws: MediaLoadError.self) { try await loader.load(at: url, access: access) }
     try Data().write(to: url)
-    await #expect(throws: ImageLoadError.self) { try await loader.load(at: url, access: access) }
+    await #expect(throws: MediaLoadError.self) { try await loader.load(at: url, access: access) }
     #expect(await loader.cachedBytes == 0)
     try fixture(at: url)
     let recovered = try await loader.load(at: url, access: access)
@@ -140,7 +134,7 @@ func thumbnailCacheInvalidation() async throws {
 @Test
 @MainActor
 func cancelledThumbnailDecodeIsReusable() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -170,7 +164,7 @@ func cancelledThumbnailDecodeIsReusable() async throws {
 /// Ensures manual refresh discards cached pixels even when file size and modification time are unchanged.
 @Test
 func thumbnailRefreshGeneration() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -187,7 +181,7 @@ func thumbnailRefreshGeneration() async throws {
 /// Ensures cancelled work from before refresh cannot discard the refreshed thumbnail cache.
 @Test
 func cancelledThumbnailPreservesRefresh() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -209,7 +203,7 @@ func cancelledThumbnailPreservesRefresh() async throws {
 /// Ensures thumbnail count eviction honors recency independently of bytes, and zero disables retention.
 @Test
 func thumbnailCountLimit() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = ["a.png", "b.png", "c.png"].map { folder.appendingPathComponent($0) }
     for url in urls { try fixture(at: url) }
@@ -235,7 +229,7 @@ func thumbnailCountLimit() async throws {
 /// Ensures thumbnail decoding runs concurrently off the actor while respecting maxConcurrentDecodes.
 @Test
 func thumbnailParallelDecodingAndConcurrencyLimit() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = (0..<4).map { folder.appendingPathComponent("image\($0).png") }
     for url in urls { try fixture(at: url) }
@@ -269,7 +263,7 @@ func thumbnailParallelDecodingAndConcurrencyLimit() async throws {
 @Test
 @MainActor
 func cancelledQueuedThumbnailSkipsDecode() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = ["a.png", "b.png"].map { folder.appendingPathComponent($0) }
     for url in urls { try fixture(at: url) }
@@ -305,7 +299,7 @@ func cancelledQueuedThumbnailSkipsDecode() async throws {
 /// Ensures an in-flight thumbnail decode from a previous generation cannot overwrite a refreshed cache.
 @Test
 func inFlightDecodeBeforeRefreshDoesNotPolluteNewGeneration() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -329,7 +323,7 @@ func inFlightDecodeBeforeRefreshDoesNotPolluteNewGeneration() async throws {
 /// Ensures concurrent requests for the same thumbnail coalesce onto one decode even when callers cancel.
 @Test
 func inFlightThumbnailCoalescing() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -367,7 +361,7 @@ func inFlightThumbnailCoalescing() async throws {
 /// Ensures a queued request revalidates file identity after waiting so target changes never cache stale pixels.
 @Test
 func queuedThumbnailRevalidatesAfterFileChange() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocker = folder.appendingPathComponent("blocker.png")
     let targetA = folder.appendingPathComponent("a.png")
@@ -411,7 +405,7 @@ func queuedThumbnailRevalidatesAfterFileChange() async throws {
 /// Ensures an uncancelled request from an older generation cannot clear or overwrite a refreshed cache.
 @Test
 func staleGenerationDoesNotDiscardRefreshedCache() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -427,7 +421,7 @@ func staleGenerationDoesNotDiscardRefreshedCache() async throws {
 /// Ensures a matching request queued behind full capacity receives the completed image without another slot.
 @Test
 func queuedMatchingThumbnailSharesSuccess() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocker = folder.appendingPathComponent("blocker.png")
     let x = folder.appendingPathComponent("x.png")
@@ -473,7 +467,7 @@ func queuedMatchingThumbnailSharesSuccess() async throws {
 /// Ensures queued requests for the same corrupt file share one decode failure instead of decoding twice.
 @Test
 func queuedMatchingCorruptThumbnailSharesFailure() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocker = folder.appendingPathComponent("blocker.png")
     let corrupt = folder.appendingPathComponent("corrupt.png")
@@ -505,15 +499,15 @@ func queuedMatchingCorruptThumbnailSharesFailure() async throws {
     _ = try await blockTask.value
     #expect(await starts.next() == corrupt)
     gate.release()
-    await #expect(throws: ImageLoadError.self) { try await corrupt1.value }
-    await #expect(throws: ImageLoadError.self) { try await corrupt2.value }
+    await #expect(throws: MediaLoadError.self) { try await corrupt1.value }
+    await #expect(throws: MediaLoadError.self) { try await corrupt2.value }
     #expect(gate.decodedURLs.filter { $0 == corrupt }.count == 1)
 }
 
 /// Ensures a joined caller cancelled right before shared delivery throws CancellationError while others succeed.
 @Test
 func cancelledJoinedThumbnailThrowsOnConcurrentCompletion() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
@@ -550,7 +544,7 @@ func cancelledJoinedThumbnailThrowsOnConcurrentCompletion() async throws {
 /// Ensures a slower decode of an older file version cannot evict a newer cached version in the same generation.
 @Test
 func staleFileVersionDecodeDoesNotEvictNewerCachedVersion() async throws {
-    let folder = try thumbnailTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url, orientation: 1)
@@ -573,4 +567,197 @@ func staleFileVersionDecodeDoesNotEvictNewerCachedVersion() async throws {
     let reused = try await loader.load(at: url, access: access)
     #expect(reused.image === newer.image)
     #expect(gate.decodedURLs.count == 2)
+}
+
+private enum DecodeEvent: Equatable {
+    case queued
+    case started(URL)
+    case animation(URL)
+}
+
+/// Ensures movies use at most three of four slots, photos can pass a waiting movie, and total work stays bounded.
+@Test
+func mixedThumbnailConcurrencyLimit() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movies = (0..<4).map { folder.appendingPathComponent("\($0).mov") }
+    for movie in movies { try Data().write(to: movie) }
+    let photos = ["a.png", "b.png"].map { folder.appendingPathComponent($0) }
+    for photo in photos { try fixture(at: photo) }
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photos[0]))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let finishMovies = AsyncStream<Void>.makeStream()
+    let photoGate = DecodeGate()
+    defer {
+        finishMovies.continuation.finish()
+        photoGate.release(2)
+    }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 4, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, _, _ in
+            events.continuation.yield(.started(url))
+            for await _ in finishMovies.stream { break }
+            return poster
+        },
+        decode: { url in
+            events.continuation.yield(.started(url))
+            photoGate.enter(url)
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let access = FileAccess(url: folder)
+    var requests: [Task<LoadedThumbnail, Error>] = []
+    for movie in movies.prefix(3) {
+        requests.append(Task { try await loader.load(at: movie, access: access) })
+        try #require(await next.next() == .started(movie))
+    }
+    let waitingMovie = Task { try await loader.load(at: movies[3], access: access) }
+    try #require(await next.next() == .queued)
+    let firstPhoto = Task { try await loader.load(at: photos[0], access: access) }
+    try #require(await next.next() == .started(photos[0]))
+    let secondPhoto = Task { try await loader.load(at: photos[1], access: access) }
+    try #require(await next.next() == .queued)
+    photoGate.release(2)
+    _ = try await firstPhoto.value
+    try #require(await next.next() == .started(photos[1]))
+    _ = try await secondPhoto.value
+    finishMovies.continuation.finish()
+    for request in requests { _ = try await request.value }
+    _ = try await waitingMovie.value
+    #expect(await next.next() == .started(movies[3]))
+}
+
+/// Ensures a single slot serves photos and movie posters in order, then adds motion to the cached poster.
+@Test
+func thumbnailsPrecedeAnimation() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = folder.appendingPathComponent("first.mov")
+    let other = folder.appendingPathComponent("other.mp4")
+    let photo = folder.appendingPathComponent("image.png")
+    for url in [movie, other] { try Data().write(to: url) }
+    try fixture(at: photo)
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photo))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let resume = AsyncStream<Void>.makeStream()
+    defer { resume.continuation.finish() }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 1, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, still, kind in
+            if kind == .animation {
+                events.continuation.yield(.animation(url))
+                let cached = try #require(still)
+                return LoadedThumbnail(image: cached.image, additionalFrames: [poster.image])
+            }
+            events.continuation.yield(.started(url))
+            if url == movie { for await _ in resume.stream { break } }
+            return poster
+        },
+        decode: { url in
+            events.continuation.yield(.started(url))
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let access = FileAccess(url: folder)
+    let first = Task { try await loader.load(at: movie, access: access) }
+    try #require(await next.next() == .started(movie))
+    let animation = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
+    try #require(await next.next() == .queued)
+    let firstPhoto = Task { try await loader.load(at: photo, access: access) }
+    try #require(await next.next() == .queued)
+    let otherPoster = Task { try await loader.load(at: other, access: access) }
+    try #require(await next.next() == .queued)
+    let duplicate = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
+    try #require(await next.next() == .queued)
+    resume.continuation.finish()
+    let still = try await first.value
+    _ = try await firstPhoto.value
+    _ = try await otherPoster.value
+    let animated = try await animation.value
+    let shared = try await duplicate.value
+    events.continuation.finish()
+    #expect(await next.next() == .started(photo))
+    #expect(await next.next() == .started(other))
+    #expect(await next.next() == .animation(movie))
+    #expect(await next.next() == nil)
+    #expect(still.frames.count == 1 && animated.frames.count == 2)
+    #expect(animated.image === still.image && shared.frames.last === animated.frames.last)
+}
+
+/// Ensures a poster queued behind an animation shares its result even with caching disabled.
+@Test
+func animationSatisfiesWaitingPoster() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movie = folder.appendingPathComponent("video.mp4")
+    let photo = folder.appendingPathComponent("image.png")
+    try Data().write(to: movie)
+    try fixture(at: photo)
+    let image = try ImageLoader.thumbnail(at: photo)
+    let preview = LoadedThumbnail(image: image, additionalFrames: [image])
+    let started = AsyncStream<Void>.makeStream()
+    let waiting = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        byteLimit: 0, onWait: { waiting.continuation.finish() },
+        decodeMovie: { _, _, kind in
+            #expect(kind == .animation)
+            started.continuation.finish()
+            for await _ in waiting.stream {}
+            return preview
+        },
+        decode: { _ in throw MediaLoadError.unsupported })
+    let access = FileAccess(url: folder)
+    async let animation = loader.load(at: movie, access: access, animateMovie: true)
+    for await _ in started.stream {}
+    let poster = try await loader.load(at: movie, access: access)
+    let frames = try await animation
+    #expect(poster.image === frames.image)
+    #expect(await loader.cachedBytes == 0)
+}
+
+/// Ensures a cancelled movie releases its slot, skips cancelled waiters and lets a second caller retry.
+@Test
+func cancelledMovieReleasesSharedSlot() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let movies = ["a.mov", "b.mov", "c.mov"].map { folder.appendingPathComponent($0) }
+    for movie in movies { try Data().write(to: movie) }
+    let photo = folder.appendingPathComponent("image.png")
+    try fixture(at: photo)
+    let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photo))
+    let events = AsyncStream<DecodeEvent>.makeStream()
+    var next = events.stream.makeAsyncIterator()
+    let resume = AsyncStream<Void>.makeStream()
+    defer { resume.continuation.finish() }
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 2, onWait: { events.continuation.yield(.queued) },
+        decodeMovie: { url, _, _ in
+            events.continuation.yield(.started(url))
+            if url == movies[0] {
+                for await _ in resume.stream { break }
+                try Task.checkCancellation()
+            }
+            return poster
+        },
+        decode: { _ in poster })
+    let access = FileAccess(url: folder)
+    let active = Task { try await loader.load(at: movies[0], access: access) }
+    try #require(await next.next() == .started(movies[0]))
+    let cancelled = Task { try await loader.load(at: movies[1], access: access) }
+    try #require(await next.next() == .queued)
+    let remaining = Task { try await loader.load(at: movies[2], access: access) }
+    try #require(await next.next() == .queued)
+    let sameMovie = Task { try await loader.load(at: movies[0], access: access) }
+    try #require(await next.next() == .queued)
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    active.cancel()
+    resume.continuation.finish()
+    await #expect(throws: CancellationError.self) { try await active.value }
+    _ = try await remaining.value
+    _ = try await sameMovie.value
+    events.continuation.finish()
+    #expect(await next.next() == .started(movies[2]))
+    #expect(await next.next() == .started(movies[0]))
+    #expect(await next.next() == nil)
 }

@@ -1,13 +1,21 @@
 import Foundation
 import ImageIO
+import LuloCore
 
 // CGImage is immutable and may be passed from the decoder to the main actor.
 public struct LoadedThumbnail: @unchecked Sendable {
+    static let maximumPixelSize = 320
     public let image: CGImage
+    // nil means only the still was requested. An empty result needs no further retries until refresh.
+    var additionalFrames: [CGImage]?
+    public var frames: [CGImage] { [image] + (additionalFrames ?? []) }
+    var byteCost: Int { frames.reduce(0) { $0 + $1.bytesPerRow * $1.height } }
 }
 
-/// Coordinates cached gallery thumbnails and runs Image I/O decodes on a bounded concurrent worker pool.
+/// Shares a bounded set of decode slots between Image I/O and AVFoundation.
 public actor ThumbnailLoader {
+    typealias MovieDecoder = @Sendable (URL, LoadedThumbnail?, MovieLoader.Preview) async throws -> LoadedThumbnail
+
     static var defaultMaxConcurrentDecodes: Int {
         max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
     }
@@ -18,8 +26,7 @@ public actor ThumbnailLoader {
     let maxConcurrentDecodes: Int
     private var cache: DecodedImageCache<LoadedThumbnail>
     private var generation = 0
-    private var activeDecodes = 0
-    private var activeKeys: Set<InFlightKey> = []
+    private var active: [FileVersion: Kind] = [:]
     private var nextID: UInt64 = 0
     private var waiters: [Waiter] = []
     // Blocking Image I/O runs on a dedicated concurrent queue instead of Swift's cooperative pool.
@@ -27,6 +34,7 @@ public actor ThumbnailLoader {
         label: "lulo.thumbnail.decode", qos: .userInitiated, attributes: .concurrent)
     private let onWait: (@Sendable () -> Void)?
     private let beforeDeliver: (@Sendable () -> Void)?
+    private let decodeMovie: MovieDecoder
     private let decode: @Sendable (URL) throws -> LoadedThumbnail
 
     public init(byteLimit: Int = 3 * 1024 * 1024 * 1024, countLimit: Int = 50_000) {
@@ -42,6 +50,7 @@ public actor ThumbnailLoader {
         maxConcurrentDecodes: Int = ThumbnailLoader.defaultMaxConcurrentDecodes,
         onWait: (@Sendable () -> Void)? = nil,
         beforeDeliver: (@Sendable () -> Void)? = nil,
+        decodeMovie: @escaping MovieDecoder = MovieLoader.thumbnail,
         decode: @escaping @Sendable (URL) throws -> LoadedThumbnail
     ) {
         let cache = DecodedImageCache<LoadedThumbnail>(byteLimit: byteLimit, countLimit: countLimit)
@@ -51,58 +60,81 @@ public actor ThumbnailLoader {
         self.maxConcurrentDecodes = max(1, maxConcurrentDecodes)
         self.onWait = onWait
         self.beforeDeliver = beforeDeliver
+        self.decodeMovie = decodeMovie
         self.decode = decode
     }
 
-    public func load(at url: URL, access: FileAccess, generation: Int = 0) async throws -> LoadedThumbnail {
+    public func load(
+        at url: URL, access: FileAccess, generation: Int = 0, animateMovie: Bool = false
+    ) async throws -> LoadedThumbnail {
         try Task.checkCancellation()
         defer { withExtendedLifetime(access) {} }
         if generation > self.generation {
             cache.removeAll()
             self.generation = generation
         }
-        var holdsSlot = false
-        defer { if holdsSlot { releaseDecodeSlot() } }
+        let kind: Kind = MediaFormat.isMovie(url) ? .movie(animateMovie ? .animation : .poster) : .photo
+        var slot: FileVersion?
+        defer { if let slot { release(slot) } }
         while true {
             try Task.checkCancellation()
             let stamp = try FileStamp.validated(at: url)
-            let key = InFlightKey(url: url, stamp: stamp, generation: generation)
-            if self.generation == generation, let cached = cache.cachedValue(for: url, stamp: stamp) {
-                return cached
+            let file = FileVersion(url: url, stamp: stamp, generation: generation)
+            let cached = self.generation == generation ? cache.cachedValue(for: url, stamp: stamp) : nil
+            if let cached, kind != .movie(.animation) || cached.additionalFrames != nil { return cached }
+
+            // A file may have changed while queued. Only use a reservation for the version it covered.
+            if let reserved = slot, reserved != file {
+                slot = nil
+                release(reserved)
             }
-            if activeKeys.contains(key) || (!holdsSlot && activeDecodes >= maxConcurrentDecodes) {
-                if holdsSlot {
-                    holdsSlot = false
-                    releaseDecodeSlot()
+            if slot == nil {
+                if !canStart(file, kind: kind) {
+                    switch try await wait(for: file, kind: kind) {
+                    case .slot:
+                        slot = file
+                        continue
+                    case .completed(let result):
+                        try Task.checkCancellation()
+                        return try result.get()
+                    }
                 }
-                switch try await wait(for: key) {
-                case .slot:
-                    holdsSlot = true
-                    continue
-                case .completed(let result):
+                active[file] = kind
+                slot = file
+            }
+            let result: Result<LoadedThumbnail, Error>
+            switch kind {
+            case .photo:
+                result = await runDecode(at: url)
+            case .movie(let preview):
+                do {
+                    result = .success(try await decodeMovie(url, cached, preview))
+                } catch {
+                    // A departing tile can cancel extraction. Other callers still need a chance to load this file.
                     try Task.checkCancellation()
-                    return try result.get()
+                    result = .failure(error)
                 }
             }
-            if !holdsSlot {
-                activeDecodes += 1
-                holdsSlot = true
-            }
-            activeKeys.insert(key)
-            let result = await runDecode(at: url)
-            activeKeys.remove(key)
             if case .success(let loaded) = result, self.generation == generation {
-                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.image.bytesPerRow * loaded.image.height)
+                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost)
             }
             beforeDeliver?()
-            deliver(result, for: key)
+            deliver(result, for: file, kind: kind)
             // Keep a finished decode for a revisit even if its original cell scrolled out of view.
             try Task.checkCancellation()
             return try result.get()
         }
     }
 
-    private func wait(for key: InFlightKey) async throws -> WaitOutcome {
+    private func canStart(_ file: FileVersion, kind: Kind) -> Bool {
+        // A poster and animation for the same file must never race to replace each other in the cache.
+        guard active[file] == nil, active.count < maxConcurrentDecodes else { return false }
+        if kind == .photo { return true }
+        // Reserve photo capacity whenever the pool has more than one slot.
+        return active.values.count { $0 != .photo } < max(1, maxConcurrentDecodes - 1)
+    }
+
+    private func wait(for file: FileVersion, kind: Kind) async throws -> WaitOutcome {
         try Task.checkCancellation()
         let id = nextID
         nextID &+= 1
@@ -112,7 +144,15 @@ public actor ThumbnailLoader {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                waiters.append(Waiter(id: id, key: key, continuation: continuation))
+                let waiter = Waiter(id: id, file: file, kind: kind, continuation: continuation)
+                // Preserve arrival order within each priority. Empty tiles come before motion.
+                if kind != .movie(.animation),
+                    let firstAnimation = waiters.firstIndex(where: { $0.kind == .movie(.animation) })
+                {
+                    waiters.insert(waiter, at: firstAnimation)
+                } else {
+                    waiters.append(waiter)
+                }
                 onWait?()
             }
         } onCancel: {
@@ -126,12 +166,14 @@ public actor ThumbnailLoader {
         waiter.continuation.resume(throwing: CancellationError())
     }
 
-    private func deliver(_ result: Result<LoadedThumbnail, Error>, for key: InFlightKey) {
+    private func deliver(_ result: Result<LoadedThumbnail, Error>, for file: FileVersion, kind: Kind) {
         guard !waiters.isEmpty else { return }
         var remaining: [Waiter] = []
         remaining.reserveCapacity(waiters.count)
+        // A completed animation also provides the poster, even when it exceeds the cache budget.
+        let includesPoster = kind == .movie(.animation) && (try? result.get()) != nil
         for waiter in waiters {
-            if waiter.key == key {
+            if waiter.file == file && (waiter.kind == kind || (includesPoster && waiter.kind == .movie(.poster))) {
                 waiter.continuation.resume(returning: .completed(result))
             } else {
                 remaining.append(waiter)
@@ -140,12 +182,13 @@ public actor ThumbnailLoader {
         waiters = remaining
     }
 
-    private func releaseDecodeSlot() {
-        if let index = waiters.firstIndex(where: { !activeKeys.contains($0.key) }) {
+    private func release(_ file: FileVersion) {
+        active[file] = nil
+        // Reserve the slot before resuming the waiter so a later arrival cannot take it.
+        if let index = waiters.firstIndex(where: { canStart($0.file, kind: $0.kind) }) {
             let next = waiters.remove(at: index)
+            active[next.file] = next.kind
             next.continuation.resume(returning: .slot)
-        } else {
-            activeDecodes -= 1
         }
     }
 
@@ -163,7 +206,12 @@ public actor ThumbnailLoader {
         case completed(Result<LoadedThumbnail, Error>)
     }
 
-    private struct InFlightKey: Hashable {
+    private enum Kind: Equatable {
+        case photo
+        case movie(MovieLoader.Preview)
+    }
+
+    private struct FileVersion: Hashable {
         let url: URL
         let stamp: FileStamp
         let generation: Int
@@ -171,7 +219,8 @@ public actor ThumbnailLoader {
 
     private struct Waiter {
         let id: UInt64
-        let key: InFlightKey
+        let file: FileVersion
+        let kind: Kind
         let continuation: CheckedContinuation<WaitOutcome, Error>
     }
 }
