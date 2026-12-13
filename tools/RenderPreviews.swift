@@ -127,6 +127,7 @@ enum RenderPreviews {
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
         try verifyMoviePlayback(fixture: fixture)
+        try verifyMovieNavigation(fixture: fixture)
         try verifyCameraMovies()
         print("Rendered native viewer previews and verified real-photo arrow navigation.")
         window.close()
@@ -268,8 +269,7 @@ enum RenderPreviews {
         let saved = Preferences(defaults: .standard)
         Preferences().save(to: .standard)
         defer { saved.save(to: .standard) }
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = folder.appendingPathComponent("a.png")
         try makeFixture(at: first, rating: 1)
@@ -282,16 +282,8 @@ enum RenderPreviews {
             let browse = toolbarControl(window, "Browse") as? NSButton
         else { throw PreviewError.galleryFailed(line: #line) }
         defer { window.close() }
-        func waitUntil(_ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                (window.attachedSheet as? NSOpenPanel)?.cancel(nil)
-                settle()
-            }
-            guard ready() else { throw PreviewError.galleryFailed(line: #line) }
-        }
         viewer.open(first)
-        try waitUntil { canvas.image != nil && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) { canvas.image != nil && window.attachedSheet == nil }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         viewer.showPreview()
         guard
@@ -468,8 +460,7 @@ enum RenderPreviews {
 
     /// Ensures Gallery defaults to Preview and its grid preserves ratings, selection, filters, and Trash restrictions.
     private static func verifyGallery(fixture: URL, output: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let urls = (1...80).map { folder.appendingPathComponent("photo\($0).png") }
         for (index, url) in urls.enumerated() {
@@ -492,14 +483,6 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         defer { window.close() }
         window.setContentSize(NSSize(width: 1000, height: 680))
-        func waitUntil(_ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.galleryFailed(line: #line) }
-        }
         func key(_ code: UInt16) throws {
             let characters = code == 124 ? "\u{F703}" : "\r"
             guard
@@ -525,7 +508,9 @@ enum RenderPreviews {
                 }
         }
         viewer.open(urls[0])
-        try waitUntil { !canvas.isLoading && canvas.image != nil && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            !canvas.isLoading && canvas.image != nil && window.attachedSheet == nil
+        }
         canvas.resetZoom(to: .actualSize)
         viewer.toggleGallery()
         guard gallery.isHidden, collection.numberOfItems(inSection: 0) == 0, canvas.zoom.mode == .actualSize else {
@@ -765,7 +750,9 @@ enum RenderPreviews {
         }
         // A new explicit open must close the gallery and discard its old cells and thumbnail requests.
         viewer.open(fixture)
-        try waitUntil { gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent }
+        try waitUntil(dismissingPanelsIn: window) {
+            gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent
+        }
         guard collection.numberOfItems(inSection: 0) == 0 else { throw PreviewError.galleryFailed(line: #line) }
         print(
             "Verified gallery permissions, rated thumbnails, keyboard opening, reuse, multi-select filters, Trash availability, and session reset."
@@ -774,8 +761,7 @@ enum RenderPreviews {
 
     /// Ensures movies play in the viewer, stop when replaced and leave navigation usable after a failed load.
     private static func verifyMoviePlayback(fixture: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let movie = folder.appendingPathComponent("a.MOV")
         let photo = folder.appendingPathComponent("b.png")
@@ -792,14 +778,6 @@ enum RenderPreviews {
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.movieFailed(line: #line) }
         defer { window.close() }
-        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.movieFailed(line: line) }
-        }
 
         func hasStatus(_ text: String) -> Bool {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
@@ -807,7 +785,7 @@ enum RenderPreviews {
 
         func verifyPlaybackAndRefresh() throws {
             viewer.open(movie)
-            try waitUntil { !view.isHidden && window.attachedSheet == nil }
+            try waitUntil(dismissingPanelsIn: window) { !view.isHidden && window.attachedSheet == nil }
             guard let player = view.player, let item = player.currentItem, item.status == .readyToPlay,
                 player.rate == 0,
                 canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentImage
@@ -924,10 +902,64 @@ enum RenderPreviews {
         print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
     }
 
+    /// Ensures movie readiness prefetches the adjacent photo and arrow navigation restores the sidebar preference.
+    private static func verifyMovieNavigation(fixture: URL) throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let movie = folder.appendingPathComponent("a.mov")
+        let photo = folder.appendingPathComponent("b.png")
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov"), to: movie)
+        try FileManager.default.copyItem(at: fixture, to: photo)
+        Preferences(galleryLayout: .rows).save(to: .standard)
+        let store = ImageStore()
+        let viewer = ViewerController(imageStore: store, automaticallyRefresh: false)
+        defer { viewer.window?.close() }
+        guard let window = viewer.window, let root = window.contentView,
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
+            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
+            let info = toolbarControl(window, "Metadata") as? CapsuleButton,
+            let right = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: 124)
+        else { throw PreviewError.movieFailed(line: #line) }
+
+        // Finish discovery in Rows so only the movie's ready callback can warm the full-resolution cache.
+        viewer.open(folder)
+        try waitForGallery { viewer.recordedEntry(at: photo)?.pixelSize != nil }
+        viewer.toggleGallery()
+        try waitUntil { !view.isHidden }
+        var prefetched = false
+        let check = Task {
+            while await store.cachedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            prefetched = true
+        }
+        defer { check.cancel() }
+        try waitUntil { prefetched }
+        view.keyDown(with: right)
+        try waitUntil { !canvas.isLoading && canvas.image != nil }
+        viewer.toggleSidebar()
+        guard let panel = descendants(root).compactMap({ $0 as? MetadataPanel }).first, !panel.isHidden,
+            info.isEnabled, info.state == .on, info.toolTip == "Hide metadata",
+            info.accessibilityLabel() == info.toolTip
+        else { throw PreviewError.movieFailed(line: #line) }
+        canvas.keyDown(with: right)
+        try waitUntil { !view.isHidden }
+        guard canvas.isHidden, panel.isHidden, !info.isEnabled, info.state == .off,
+            info.toolTip == "Show metadata", info.accessibilityLabel() == info.toolTip
+        else { throw PreviewError.movieFailed(line: #line) }
+        view.keyDown(with: right)
+        try waitUntil { !canvas.isLoading && canvas.image != nil }
+        guard view.isHidden, !canvas.isHidden, !panel.isHidden, info.isEnabled, info.state == .on,
+            info.toolTip == "Hide metadata", info.accessibilityLabel() == info.toolTip
+        else { throw PreviewError.movieFailed(line: #line) }
+        print("Verified movie-to-photo prefetch, arrow navigation and metadata controls.")
+    }
+
     /// Ensures the three supplied movies appear under their own filters and play through the native viewer.
     private static func verifyCameraMovies() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let fixtures = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures", isDirectory: true)
         let names = [
@@ -1012,7 +1044,7 @@ enum RenderPreviews {
 
     /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.
     private static func verifyTrashAction(fixture: URL, output: URL) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = try temporaryFolder()
         let folder = root.appendingPathComponent("images")
         let discarded = root.appendingPathComponent("discarded")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1029,14 +1061,6 @@ enum RenderPreviews {
             let trash = toolbarControl(window, "Trash") as? NSButton
         else { throw PreviewError.trashFailed }
         defer { window.close() }
-        func waitUntil(_ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.trashFailed }
-        }
         func clickSheetButton(_ title: String) throws {
             guard let sheet = window.attachedSheet, let content = sheet.contentView,
                 let button = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == title })
@@ -1053,7 +1077,7 @@ enum RenderPreviews {
         guard !viewer.canTrashCurrentImage, !trash.isEnabled else { throw PreviewError.trashFailed }
         viewer.open(first)
         guard !viewer.canTrashCurrentImage else { throw PreviewError.trashFailed }
-        try waitUntil { viewer.canTrashCurrentImage }
+        try waitUntil(dismissingPanelsIn: window) { viewer.canTrashCurrentImage }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 2" }
@@ -1082,10 +1106,10 @@ enum RenderPreviews {
 
         try confirmTrash()
         viewer.open(replacement)
-        try waitUntil { !canvas.isLoading && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) { !canvas.isLoading && window.attachedSheet == nil }
         guard operation.pendingURL == second, window.title == "new.png" else { throw PreviewError.trashFailed }
         try operation.succeed()
-        try waitUntil { viewer.canTrashCurrentImage }
+        try waitUntil(dismissingPanelsIn: window) { viewer.canTrashCurrentImage }
         guard window.title == "new.png", FileManager.default.fileExists(atPath: replacement.path) else {
             throw PreviewError.trashFailed
         }
@@ -1445,8 +1469,7 @@ enum RenderPreviews {
 
     /// Ensures real arrow events keep image/metadata selection consistent through reversals and rapid repeats.
     private static func verifyArrowNavigation(_ viewer: ViewerController, output: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let photo = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/DSCF2143-LR-light.jpg")
         let urls = ["a.jpg", "b.jpg", "c.jpg"].map { folder.appendingPathComponent($0) }
@@ -1598,8 +1621,7 @@ enum RenderPreviews {
 
     /// Ensures cached next/previous images replace the canvas without ever presenting a loading overlay.
     private static func verifyCachedNavigation(fixture: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let urls = ["a.png", "b.png"].map { folder.appendingPathComponent($0) }
         for url in urls { try FileManager.default.copyItem(at: fixture, to: url) }
@@ -1657,7 +1679,7 @@ enum RenderPreviews {
 
     /// Ensures a new explicit open cancels an active scan, retains its grant until exit, and rejects its results.
     private static func verifyObsoleteFolderScan(fixture: URL) throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let root = try temporaryFolder()
         let oldFolder = root.appendingPathComponent("old", isDirectory: true)
         let newFolder = root.appendingPathComponent("new", isDirectory: true)
         for folder in [oldFolder, newFolder] {
@@ -1718,7 +1740,7 @@ enum RenderPreviews {
     /// Ensures Gallery shows a folder's tiles and thumbnails while its metadata is still being read,
     /// then adds ratings and the final order without reloading tiles that keep their place.
     private static func verifyTilesBeforeMetadata() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = try temporaryFolder()
         try FileManager.default.createDirectory(
             at: folder.appendingPathComponent("Album", isDirectory: true), withIntermediateDirectories: true)
         let saved = Preferences(defaults: .standard)
@@ -1773,11 +1795,26 @@ enum RenderPreviews {
         print("Verified folder tiles and thumbnails before metadata, then ratings, final order, and selection.")
     }
 
-    /// Runs the main loop until Gallery is ready, reporting the caller's line if it times out.
+    private static func temporaryFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Decline folder access only for checks that open files directly and supply a window.
+    private static func waitUntil(
+        dismissingPanelsIn window: NSWindow? = nil, timeout: TimeInterval = 15, line: Int = #line, _ ready: () -> Bool
+    ) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !ready() && Date() < deadline {
+            (window?.attachedSheet as? NSOpenPanel)?.cancel(nil)
+            settle()
+        }
+        guard ready() else { throw PreviewError.timedOut(line: line) }
+    }
+
     private static func waitForGallery(line: Int = #line, _ ready: () -> Bool) throws {
-        let deadline = Date().addingTimeInterval(12)
-        while !ready() && Date() < deadline { settle() }
-        guard ready() else { throw PreviewError.galleryFailed(line: line) }
+        try waitUntil(timeout: 12, line: line, ready)
     }
 
     /// The tiles that Gallery currently displays, in order.
@@ -1796,8 +1833,7 @@ enum RenderPreviews {
     /// Ensures metadata arriving after the tiles keeps a scrolled-away position in Preview and Rows,
     /// and that an image opened during the scan stays open when the final order puts another image first.
     private static func verifyScrollAndOpenDuringScan() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         let saved = Preferences(defaults: .standard)
         defer {
             saved.save(to: .standard)
@@ -1874,8 +1910,7 @@ enum RenderPreviews {
     /// Ensures a refresh that fails after the listing appeared stops reporting progress,
     /// and that the next successful refresh shows the final order and ratings.
     private static func verifyFailedRetryAfterListing() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         let saved = Preferences(defaults: .standard)
         defer {
             saved.save(to: .standard)
@@ -1958,8 +1993,7 @@ enum RenderPreviews {
     /// Ensures a directly opened symbolic link or hidden file, which the folder listing does not enumerate,
     /// keeps its decoded rating and selection when the scan started before the image was decoded.
     private static func verifyOpenedHiddenFileDuringScan() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         let saved = Preferences(defaults: .standard)
         defer {
             saved.save(to: .standard)
@@ -2026,8 +2060,7 @@ enum RenderPreviews {
     /// let the read finish so a matching rating shows the image, keep the filter message for a nonmatching rating,
     /// and that opening another file still cancels the read.
     private static func verifyFilterDuringDirectLoad() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let five = folder.appendingPathComponent("five.png")
         let one = folder.appendingPathComponent("one.png")
@@ -2102,8 +2135,7 @@ enum RenderPreviews {
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
     /// and returns to its idle frame after the scan/load finish, without retaining selected styling.
     private static func verifyRefreshAnimation(fixture: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let imageURL = folder.appendingPathComponent("image.png")
         try FileManager.default.copyItem(at: fixture, to: imageURL)
@@ -2120,16 +2152,10 @@ enum RenderPreviews {
             let refresh = toolbarControl(window, "Refresh") as? CapsuleButton,
             let idle = refresh.glyph
         else { throw PreviewError.refreshFailed(line: #line) }
-        func waitUntil(_ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.refreshFailed(line: #line) }
-        }
         viewer.open(imageURL)
-        try waitUntil { canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
+        }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil { gate.state.paused }
         settle()
@@ -2156,8 +2182,7 @@ enum RenderPreviews {
 
     /// Ensures Refresh updates pixels, ratings, and folder membership while keeping the current view and selection.
     private static func verifyRefreshAndRatings(output: URL) throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = folder.appendingPathComponent("a.png")
         let second = folder.appendingPathComponent("b.png")
@@ -2173,19 +2198,13 @@ enum RenderPreviews {
                 as? NSButton
         else { throw PreviewError.refreshFailed(line: #line) }
         defer { window.close() }
-        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.refreshFailed(line: line) }
-        }
         func hasStatus(_ text: String) -> Bool {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
         }
         viewer.open(first)
-        try waitUntil { canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
+        }
         guard refresh.isEnabled, hasStatus("1 of 1"),
             let rating = toolbarControl(window, "BreadcrumbRating") as? RatingChip,
             rating.stringValue == "★ 1"
@@ -2320,8 +2339,7 @@ enum RenderPreviews {
 
     /// Ensures actual filesystem changes refresh single-file and folder sessions without a button click.
     private static func verifyAutomaticRefresh() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = folder.appendingPathComponent("a.png")
         let second = folder.appendingPathComponent("b.png")
@@ -2333,19 +2351,13 @@ enum RenderPreviews {
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.refreshFailed(line: #line) }
         defer { window.close() }
-        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(15)
-            while !ready() && Date() < deadline {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                settle()
-            }
-            guard ready() else { throw PreviewError.refreshFailed(line: line) }
-        }
         func hasLabel(_ text: String) -> Bool {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
         }
         viewer.open(first)
-        try waitUntil { canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
+        }
         // Give the single-file monitor its initial snapshot before replacing the file.
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         try makeFixture(at: second, rating: 2)
@@ -2359,7 +2371,9 @@ enum RenderPreviews {
         let link = folder.appendingPathComponent("link.png")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
         viewer.open(link)
-        try waitUntil { window.title == "link.png" && canvas.image != nil && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            window.title == "link.png" && canvas.image != nil && window.attachedSheet == nil
+        }
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         try makeFixture(at: first, rating: 5, orientation: 6)
         try waitUntil { hasLabel("★ 5") && canvas.image?.height == 1200 && !canvas.isLoading }
@@ -2372,7 +2386,9 @@ enum RenderPreviews {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: second)
         try waitUntil { hasLabel("★ 2") && !canvas.isLoading }
         viewer.open(first)
-        try waitUntil { window.title == "a.png" && canvas.image != nil && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            window.title == "a.png" && canvas.image != nil && window.attachedSheet == nil
+        }
         try FileManager.default.removeItem(at: link)
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil { hasLabel("1 of 2") }
@@ -2400,7 +2416,9 @@ enum RenderPreviews {
         let other = otherFolder.appendingPathComponent("new.png")
         try makeFixture(at: other)
         viewer.open(other)
-        try waitUntil { window.title == "new.png" && !canvas.isLoading && window.attachedSheet == nil }
+        try waitUntil(dismissingPanelsIn: window) {
+            window.title == "new.png" && !canvas.isLoading && window.attachedSheet == nil
+        }
         try FileManager.default.removeItem(at: third)
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         guard window.title == "new.png", canvas.image != nil, hasLabel("1 of 1") else {
@@ -2489,6 +2507,7 @@ enum RenderPreviews {
         case displayToggleFailed
         case smallImageFailed(mode: String, scale: Int, rect: CGRect)
         case missingWindow, imageDidNotLoad, captureFailed, clippedCanvas, missingPopover
+        case timedOut(line: Int)
         case galleryFailed(line: Int)
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
         case galleryRatingPlacementFailed

@@ -29,7 +29,7 @@ struct DecodedImageCache<Value: Sendable> {
     }
 
     mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
-        // An animation that cannot fit must leave its cached poster available.
+        // A caller with a smaller budget may be able to retain only the poster.
         guard countLimit > 0, cost <= byteLimit else { return }
         if let index = entries.firstIndex(where: { $0.url == url }) {
             // Avoid letting a slower decode of an older file version evict a newer cached version.
@@ -63,7 +63,7 @@ struct DecodedImageCache<Value: Sendable> {
 }
 
 public struct FileStamp: Hashable, Sendable {
-    /// Read a fresh version away from the main actor, keeping the grant for the duration of the read.
+    /// Swift 6.1 runs this nonisolated async read off the main actor. Keep the grant until it finishes.
     public static func read(at url: URL, access: FileAccess) async -> Self? {
         defer { withExtendedLifetime(access) {} }
         return try? Self(url: url)

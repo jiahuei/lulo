@@ -9,8 +9,7 @@ enum TrashGrant: CaseIterable { case image, folderWithSlash, folderWithoutSlash 
 /// whether the grant covers the image or its folder, with or without a trailing slash in the folder URL.
 @Test(arguments: TrashGrant.allCases)
 func trashSyntheticImage(_ grant: TrashGrant) async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let image = folder.appendingPathComponent("image.png")
     let sibling = folder.appendingPathComponent("sibling.png")
@@ -30,8 +29,7 @@ func trashSyntheticImage(_ grant: TrashGrant) async throws {
 /// Ensures movies, missing files, image-named directories/symlinks, and files outside the grant are never removed.
 @Test
 func trashRejectsInvalidTargets() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let image = folder.appendingPathComponent("image.png")
     let directory = folder.appendingPathComponent("directory.png")

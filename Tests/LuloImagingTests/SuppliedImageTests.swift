@@ -58,8 +58,7 @@ private func suppliedImageRendering(_ fixture: SuppliedImage) throws {
 /// Ensures authorized-folder discovery includes every supplied file with the correct format and dimensions.
 @Test
 private func suppliedImageDiscovery() throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     for fixture in SuppliedImage.all {
         try FileManager.default.copyItem(at: fixture.url, to: folder.appendingPathComponent(fixture.name))
@@ -76,8 +75,7 @@ private func suppliedImageDiscovery() throws {
 /// Ensures corrupt and missing new formats fail recoverably while discovery and subsequent loading stay usable.
 @Test(arguments: ["bmp", "jxl", "webp", "heic"])
 private func extendedFormatFailures(_ suffix: String) throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let corrupt = folder.appendingPathComponent("corrupt.\(suffix)")
     try Data("invalid image".utf8).write(to: corrupt)

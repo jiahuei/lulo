@@ -13,6 +13,8 @@ public struct LoadedThumbnail: @unchecked Sendable {
 
 /// Shares a bounded set of decode slots between Image I/O and AVFoundation.
 public actor ThumbnailLoader {
+    static let maximumPixelSize = 320
+
     static var defaultMaxConcurrentDecodes: Int {
         max(1, min(4, ProcessInfo.processInfo.activeProcessorCount))
     }
@@ -31,7 +33,7 @@ public actor ThumbnailLoader {
         label: "lulo.thumbnail.decode", qos: .userInitiated, attributes: .concurrent)
     private let onWait: (@Sendable () -> Void)?
     private let beforeDeliver: (@Sendable () -> Void)?
-    private let decodeMovie: @Sendable (URL, LoadedThumbnail?, Bool) async throws -> LoadedThumbnail
+    private let decodeMovie: @Sendable (URL, LoadedThumbnail?, Kind) async throws -> LoadedThumbnail
     private let decode: @Sendable (URL) throws -> LoadedThumbnail
 
     public init(byteLimit: Int = 3 * 1024 * 1024 * 1024, countLimit: Int = 50_000) {
@@ -47,7 +49,7 @@ public actor ThumbnailLoader {
         maxConcurrentDecodes: Int = ThumbnailLoader.defaultMaxConcurrentDecodes,
         onWait: (@Sendable () -> Void)? = nil,
         beforeDeliver: (@Sendable () -> Void)? = nil,
-        decodeMovie: @escaping @Sendable (URL, LoadedThumbnail?, Bool) async throws -> LoadedThumbnail = MovieLoader
+        decodeMovie: @escaping @Sendable (URL, LoadedThumbnail?, Kind) async throws -> LoadedThumbnail = MovieLoader
             .thumbnail,
         decode: @escaping @Sendable (URL) throws -> LoadedThumbnail
     ) {
@@ -105,7 +107,7 @@ public actor ThumbnailLoader {
                 result = await runDecode(at: url)
             } else {
                 do {
-                    result = .success(try await decodeMovie(url, cached, kind == .animation))
+                    result = .success(try await decodeMovie(url, cached, kind))
                 } catch {
                     // A departing tile can cancel extraction. Other callers still need a chance to load this file.
                     try Task.checkCancellation()
@@ -165,8 +167,10 @@ public actor ThumbnailLoader {
         guard !waiters.isEmpty else { return }
         var remaining: [Waiter] = []
         remaining.reserveCapacity(waiters.count)
+        // A completed animation also provides the poster, even when it exceeds the cache budget.
+        let includesPoster = kind == .animation && (try? result.get()) != nil
         for waiter in waiters {
-            if waiter.file == file && waiter.kind == kind {
+            if waiter.file == file && (waiter.kind == kind || (includesPoster && waiter.kind == .poster)) {
                 waiter.continuation.resume(returning: .completed(result))
             } else {
                 remaining.append(waiter)
@@ -199,7 +203,7 @@ public actor ThumbnailLoader {
         case completed(Result<LoadedThumbnail, Error>)
     }
 
-    private enum Kind {
+    enum Kind {
         case photo, poster, animation
     }
 

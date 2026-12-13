@@ -201,10 +201,10 @@ final class ImageCanvas: NSView {
     override func mouseUp(with event: NSEvent) { dragOrigin = nil }
 
     override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 123: navigate?(-1)
-        case 124: navigate?(1)
-        default: super.keyDown(with: event)
+        if let delta = event.horizontalArrowDelta {
+            navigate?(delta)
+        } else {
+            super.keyDown(with: event)
         }
     }
 }

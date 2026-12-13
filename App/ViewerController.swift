@@ -184,8 +184,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
 
-        metadataPanel.isHidden = true
-        gallery.isHidden = true
         let workspace = NSView()
         for view in [canvas, movie, gallery] {
             view.translatesAutoresizingMaskIntoConstraints = false
@@ -264,8 +262,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             "Open an image, movie or folder.",
             detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, MOV, and MP4 files.",
             actionTitle: "Open…", action: { [weak self] in self?.openPanel() })
-        updateStatus()
-        window.makeFirstResponder(canvas)
+        updateStatus(focusViewer: true)
     }
 
     private func configureButton(_ button: CapsuleButton, title: String, symbol: String, action: Selector) {
@@ -467,9 +464,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         session.open(
             isFolder ? nil : MediaFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
         for button in ratingButtons + formatButtons { button.state = .off }
-        info.state = .off
-        info.setAccessibilityLabel("Show metadata")
-        metadataPanel.isHidden = true
         if isFolder {
             showFolder(access)
             return
@@ -594,15 +588,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     repeat {
                         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                         guard let self, self.session.generation == generation else { return }
-                        if self.canRefresh {
-                            // A sibling edit still needs a rescan, but shouldn't reset playback.
-                            let request = self.request
-                            let unchanged = await self.movie.isUnchanged(at: self.session.selectedURL)
-                            guard !Task.isCancelled else { return }
-                            guard self.request == request, self.canRefresh else { continue }
-                            self.refreshContents(keepingMovie: unchanged && self.movie.isActive)
+                        guard self.canRefresh else { continue }
+                        guard self.movie.isActive else {
+                            self.refreshContents()
                             return
                         }
+                        // A sibling edit still needs a rescan, but shouldn't reset playback.
+                        let request = self.request
+                        let unchanged = await self.movie.isUnchanged(at: self.session.selectedURL)
+                        guard !Task.isCancelled else { return }
+                        guard self.request == request, self.canRefresh else { continue }
+                        self.refreshContents(keepingMovie: unchanged && self.movie.isActive)
+                        return
                     } while !Task.isCancelled
                 }
             }
@@ -718,10 +715,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             updateStatus()
             return
         }
-        if movie.isActive {
-            movie.stop()
-            showMovie(false)
-        }
+        if movie.isActive { movie.stop() }
         let currentRequest = request
         guard let url = session.selectedURL ?? (reloadingOpenedImage ? openedURL : nil) else {
             showNoSelection()
@@ -791,12 +785,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         updateStatus()
     }
 
-    private func showMovie(_ visible: Bool) {
-        canvas.isHidden = visible
-        movie.isHidden = !visible
-        window?.makeFirstResponder(visible ? movie : canvas)
-    }
-
     private func loadMovie(at url: URL, access: FileAccess) {
         canvas.image = nil
         canvas.showLoading(filename: url.lastPathComponent)
@@ -806,13 +794,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 ready: { [weak self] in
                     guard let self else { return }
                     self.canvas.hideLoading()
-                    self.showMovie(true)
                     self.updateStatus()
+                    self.prefetchNeighbor()
                 },
                 failed: { [weak self] in
                     guard let self else { return }
                     self.movie.stop()
-                    self.showMovie(false)
                     self.showOpenFailure(
                         "Can’t play this movie.",
                         detail: "The file may be damaged, inaccessible, or use an unsupported codec.")
@@ -845,7 +832,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
-        guard !galleryVisible, canvas.image != nil, !canvas.isLoading, session.visibleEntries.count > 1 else { return }
+        guard !galleryVisible, !canvas.isLoading, canvas.image != nil || movie.isActive,
+            session.visibleEntries.count > 1
+        else { return }
         var neighbor = session
         neighbor.navigate(navigationDirection)
         guard let url = neighbor.selectedURL, url != session.selectedURL, !MediaFormat.isMovie(url) else {
@@ -866,7 +855,21 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         !galleryVisible && !MediaFormat.isMovie(session.selectedURL)
     }
 
-    private func updateStatus() {
+    private func updateSurfaces(focus: Bool) {
+        // The canvas owns loading and error messages until the player has a playable video track.
+        let surface: NSView = galleryVisible ? gallery : (movie.isActive && !canvas.isLoading ? movie : canvas)
+        // Status changes on the same surface must leave focus in controls such as the thumbnail slider.
+        guard focus || surface.isHidden else { return }
+        for view in [canvas, movie, gallery] { view.isHidden = view !== surface }
+        if galleryVisible {
+            gallery.focusSelection()
+        } else {
+            window?.makeFirstResponder(surface)
+        }
+    }
+
+    private func updateStatus(focusViewer: Bool = false) {
+        updateSurfaces(focus: focusViewer)
         let entries = session.visibleEntries
         galleryButton.isEnabled = galleryVisible ? session.selectedURL != nil : openedURL != nil || folderAccess != nil
         parentFolder.isHidden = !galleryVisible
@@ -875,6 +878,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         info.isEnabled = imageControlsEnabled
         metadataPanel.isHidden = !info.isEnabled || !session.sidebarVisible
         info.state = metadataPanel.isHidden ? .off : .on
+        info.setLabel(metadataPanel.isHidden ? "Show metadata" : "Hide metadata")
         refresh.isEnabled = canRefresh
         breadcrumb.rating.isHidden =
             galleryVisible || canvas.image == nil || canvas.isLoading || breadcrumb.rating.stringValue.isEmpty
@@ -1009,10 +1013,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     @objc func toggleSidebar() {
         guard imageControlsEnabled else { return }
         session.sidebarVisible.toggle()
-        info.state = session.sidebarVisible ? .on : .off
-        info.setAccessibilityLabel(session.sidebarVisible ? "Hide metadata" : "Show metadata")
-        info.toolTip = session.sidebarVisible ? "Hide metadata" : "Show metadata"
-        metadataPanel.isHidden = !session.sidebarVisible
+        updateStatus()
     }
 
     @objc func toggleGallery() {
@@ -1116,10 +1117,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func setGalleryVisible(_ visible: Bool) {
         galleryVisible = visible
-        galleryButton.toolTip = visible ? "Return to viewer" : "Show gallery"
-        galleryButton.setAccessibilityLabel(visible ? "Return to viewer" : "Show gallery")
-        canvas.isHidden = visible
-        gallery.isHidden = !visible
+        galleryButton.setLabel(visible ? "Return to viewer" : "Show gallery")
         if visible {
             movie.stop()
             canvas.resetZoom()
@@ -1131,12 +1129,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             // Opening the default image makes it the user's choice, so later metadata must not replace it.
             if let url = session.selectedURL { session.select(url) }
         }
-        updateStatus()
-        if visible {
-            gallery.focusSelection()
-        } else {
-            window?.makeFirstResponder(canvas)
-        }
+        updateStatus(focusViewer: true)
     }
 }
 
@@ -1180,6 +1173,7 @@ extension ViewerController {
         session.preferences.save(to: .standard)
         updateStatus()
     }
+
     func toggleVideoThumbnails() {
         session.preferences.animateVideoThumbnails.toggle()
         session.preferences.save(to: .standard)

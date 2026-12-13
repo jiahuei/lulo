@@ -29,7 +29,7 @@ The repository owner supplied these three clips for regression testing on Decemb
 | `H264-420-8bit-LongGOP-PCM.MOV`  | H.264 High, 8-bit    | 24-bit PCM |
 | `H265-420-10bit-LongGOP-PCM.MOV` | HEVC Main 10, 10-bit | 24-bit PCM |
 
-Package tests verify playable video and audio tracks, thumbnail extraction, poster reuse and unchanged source bytes. The native viewer checks use temporary copies for filtering and muted playback. The clips are too short for checking audio quality or seeking.
+Package tests verify playable video and audio tracks, extraction of five bounded preview frames and unchanged source bytes. The native viewer checks use temporary copies for filtering and muted playback. The clips are too short for checking audio quality or seeking.
 
 ## Synthetic QuickTime movie
 
@@ -40,4 +40,14 @@ To regenerate the fixture in a temporary directory, run these commands and copy 
 ```sh
 ffmpeg -f lavfi -i testsrc2=size=640x360:rate=12 -f lavfi -i anullsrc=r=48000:cl=stereo -t 0.5 -c:v libx264 -pix_fmt yuv420p -c:a pcm_s24le landscape.mov
 ffmpeg -i landscape.mov -c copy -metadata:s:v:0 rotate=90 pattern.mov
+```
+
+## Synthetic Long-GOP movie
+
+`long-gop.mp4` contains 36 H.264 frames at 12 fps in a single group of pictures. It starts with one keyframe. Every frame is a brighter shade of gray than the previous one. The thumbnail test checks that all five samples are distinct and in order, including when the decoder can choose nearby frames.
+
+To regenerate the fixture, run this command in a temporary directory and copy the resulting file here.
+
+```sh
+ffmpeg -f lavfi -i 'nullsrc=s=160x90:r=12:d=3,geq=lum=16+6*N:cb=128:cr=128' -c:v libx264 -pix_fmt yuv420p -g 36 -sc_threshold 0 -crf 12 long-gop.mp4
 ```

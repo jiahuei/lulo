@@ -7,8 +7,7 @@ import UniformTypeIdentifiers
 @testable import LuloImaging
 
 private func withFolder(_ work: (URL) throws -> Void) throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     try work(folder)
 }
@@ -149,8 +148,7 @@ func thumbnailFailures() throws {
 /// Ensures a cancelled gallery request is skipped and the decoder remains usable for the next request.
 @Test
 func cancelledThumbnailRequest() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let loader = ThumbnailLoader()
     let access = FileAccess(url: folder)

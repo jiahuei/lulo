@@ -12,7 +12,6 @@ final class MovieView: AVPlayerView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        isHidden = true
         controlsStyle = .floating
         videoGravity = .resizeAspect
         showsSharingServiceButton = false
@@ -76,15 +75,14 @@ final class MovieView: AVPlayerView {
         player?.replaceCurrentItem(with: nil)
         player = nil
         source = nil
-        isHidden = true
     }
 
     override func keyDown(with event: NSEvent) {
         // Keep folder navigation consistent with the image canvas. AVKit handles Space and scrubbing.
-        switch event.keyCode {
-        case 123: navigate?(-1)
-        case 124: navigate?(1)
-        default: super.keyDown(with: event)
+        if let delta = event.horizontalArrowDelta {
+            navigate?(delta)
+        } else {
+            super.keyDown(with: event)
         }
     }
 }

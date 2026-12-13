@@ -1,5 +1,15 @@
 import AppKit
 
+extension NSEvent {
+    var horizontalArrowDelta: Int? {
+        switch keyCode {
+        case 123: -1
+        case 124: 1
+        default: nil
+        }
+    }
+}
+
 /// An icon or short-text button for toolbar capsules and segmented choices, using D9's inverted "on" state.
 /// Radio-type buttons are announced as radio choices with their selected state.
 @MainActor

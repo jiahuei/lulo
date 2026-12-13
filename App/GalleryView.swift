@@ -78,7 +78,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collection.autoresizingMask = [.width]
         collection.setAccessibilityLabel("Folder gallery")
         collection.openSelection = { [weak self] in self?.openSelection?() }
-        collection.navigate = { [weak self] key in self?.navigate(key) }
+        collection.navigate = { [weak self] delta in self?.selectAdjacent(delta) }
+        collection.navigateVertically = { [weak self] delta in self?.selectVertical(delta) }
         scroll.documentView = collection
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -445,16 +446,6 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         selectionChanged?(entries[next].url)
     }
 
-    private func navigate(_ key: UInt16) {
-        switch key {
-        case 123: selectAdjacent(-1)
-        case 124: selectAdjacent(1)
-        case 125: selectVertical(1)
-        case 126: selectVertical(-1)
-        default: break
-        }
-    }
-
     @objc private func openPoster() { openSelection?() }
     @objc private func resetFilters() { clearFilters?() }
 
@@ -551,7 +542,8 @@ private final class GalleryCollectionLayout: NSCollectionViewLayout {
 @MainActor
 private final class GalleryCollectionView: NSCollectionView {
     var openSelection: (() -> Void)?
-    var navigate: ((UInt16) -> Void)?
+    var navigate: ((Int) -> Void)?
+    var navigateVertically: ((Int) -> Void)?
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if event.clickCount == 2, indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
@@ -561,8 +553,10 @@ private final class GalleryCollectionView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
         if [36, 76].contains(event.keyCode) {
             openSelection?()
-        } else if (123...126).contains(event.keyCode) {
-            navigate?(event.keyCode)
+        } else if let delta = event.horizontalArrowDelta {
+            navigate?(delta)
+        } else if event.keyCode == 125 || event.keyCode == 126 {
+            navigateVertically?(event.keyCode == 125 ? 1 : -1)
         } else {
             super.keyDown(with: event)
         }

@@ -4,16 +4,10 @@ import Testing
 
 @testable import LuloImaging
 
-private func cacheTestFolder() throws -> URL {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    return folder
-}
-
 /// Ensures revisits reuse decoded pixels, recently used images survive eviction, and retained bytes stay bounded.
 @Test
 func imageStoreReuseAndBudget() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = ["a.png", "b.png", "c.png", "d.png"].map { folder.appendingPathComponent($0) }
     for url in urls { try fixture(at: url) }
@@ -41,7 +35,7 @@ func imageStoreReuseAndBudget() async throws {
 /// Ensures the production full-resolution cache defaults to 3 GiB and evicts the least recent of 500 images.
 @Test
 func imageStoreCountLimit() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let urls = (0..<501).map { folder.appendingPathComponent("image\($0).png") }
     for url in urls { try fixture(at: url) }
@@ -67,7 +61,7 @@ func imageStoreCountLimit() async throws {
 /// Ensures changed/deleted source files and explicit new sessions never return stale cached pixels or metadata.
 @Test
 func imageStoreInvalidationAndRecovery() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url, rating: 1)
@@ -92,7 +86,7 @@ func imageStoreInvalidationAndRecovery() async throws {
 /// Ensures loading feedback is requested for misses and invalidation, but never for cached images.
 @Test
 func imageStoreCacheMissNotifications() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let first = folder.appendingPathComponent("a.png")
     let second = folder.appendingPathComponent("b.png")
@@ -127,7 +121,7 @@ func imageStoreCacheMissNotifications() async throws {
 /// Ensures cancelled queued work neither decodes a file nor clears a newer session's cache.
 @Test
 func cancelledImageLoadPreservesCurrentCache() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("current.png")
     try fixture(at: url)
@@ -150,7 +144,7 @@ func cancelledImageLoadPreservesCurrentCache() async throws {
 /// Ensures selecting an in-flight prefetch reuses its finished decode even when the prefetch task is cancelled.
 @Test
 func completedCancelledDecodeIsReusable() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("prefetched.png")
     try fixture(at: url)
@@ -171,7 +165,7 @@ func completedCancelledDecodeIsReusable() async throws {
 /// Ensures replacement at the same path invalidates cached pixels even if size and modification time match.
 @Test
 func imageStoreDetectsFileReplacement() async throws {
-    let folder = try cacheTestFolder()
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("image.png")
     let replacement = folder.appendingPathComponent("replacement.png")

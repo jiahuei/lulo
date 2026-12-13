@@ -257,7 +257,7 @@ public enum ImageLoader {
     }
 
     public static func thumbnail(at url: URL) throws -> CGImage {
-        try decode(at: url, maximumPixelSize: 320)
+        try decode(at: url, maximumPixelSize: ThumbnailLoader.maximumPixelSize)
     }
 
     private static func decode(at url: URL, maximumPixelSize: Int?) throws -> CGImage {

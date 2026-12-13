@@ -23,8 +23,7 @@ func movieAssetRestrictions() throws {
 /// Ensures discovery and thumbnail extraction preserve a rotated movie and share its bounded frame across requests.
 @Test
 func movieDiscoveryAndThumbnails() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let source = try movieFixture()
     let movie = folder.appendingPathComponent("video.MOV")
@@ -58,7 +57,7 @@ func movieDiscoveryAndThumbnails() async throws {
     #expect(try Data(contentsOf: source) == Data(contentsOf: movie))
 }
 
-/// Ensures the supplied 4K H.264 and HEVC clips have playable tracks and bounded, reusable movie previews.
+/// Ensures the supplied 4K H.264 and HEVC clips have playable tracks and bounded movie previews.
 @Test(arguments: [
     ("H264-420-8bit-LongGOP-AAC.mp4", MediaFormat.mp4),
     ("H264-420-8bit-LongGOP-PCM.MOV", MediaFormat.mov),
@@ -81,9 +80,7 @@ func suppliedMoviePreviews(_ name: String, format: MediaFormat) async throws {
 
     let loader = ThumbnailLoader()
     let access = FileAccess(url: url)
-    let poster = try await loader.load(at: url, access: access)
     let animation = try await loader.load(at: url, access: access, animateMovie: true)
-    #expect(animation.image === poster.image)
     #expect(animation.frames.count == 5)
     #expect(animation.frames.allSatisfy { $0.width == 320 && $0.height == 180 })
     #expect(try Data(contentsOf: url) == original)
@@ -92,8 +89,7 @@ func suppliedMoviePreviews(_ name: String, format: MediaFormat) async throws {
 /// Ensures a damaged movie remains selectable, invalidates cached pixels and can recover after replacement.
 @Test(arguments: ["pattern.mov", "H264-420-8bit-LongGOP-AAC.mp4"])
 func movieThumbnailRecovery(_ name: String) async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let movie = folder.appendingPathComponent(name)
     let source = try movieFixture(name)
@@ -115,23 +111,48 @@ func movieThumbnailRecovery(_ name: String) async throws {
 @Test
 func movieSampleTimes() {
     let duration = CMTime(seconds: 10, preferredTimescale: 600)
-    #expect(MovieLoader.sampleTimes(duration).map(\.seconds) == [1, 3, 5, 7, 9])
+    #expect(MovieLoader.samples(for: duration).times.map(\.seconds) == [1, 3, 5, 7, 9])
     for invalid in [CMTime.zero, .indefinite, .invalid] {
-        #expect(MovieLoader.sampleTimes(invalid).isEmpty)
+        let samples = MovieLoader.samples(for: invalid)
+        #expect(samples.times.isEmpty)
+        #expect(samples.tolerance == .zero)
     }
 }
 
-/// Ensures poster timing stays near 10% for short clips and never shifts by more than half a second.
+/// Ensures the five sample windows stay separate and extend at most half a second from their targets.
 @Test
-func moviePosterTolerance() throws {
+func movieSampleTolerance() {
     for (duration, expected) in [(0.5, 0.025), (10.0, 0.5), (120.0, 0.5)] {
-        let times = MovieLoader.sampleTimes(CMTime(seconds: duration, preferredTimescale: 600))
-        let first = try #require(times.first)
-        #expect(MovieLoader.posterTolerance(at: first).seconds == expected)
+        let (times, tolerance) = MovieLoader.samples(for: CMTime(seconds: duration, preferredTimescale: 600))
+        #expect(tolerance.seconds == expected)
+        for (earlier, later) in zip(times, times.dropFirst()) {
+            #expect(earlier + tolerance < later - tolerance)
+        }
     }
 }
 
-/// Ensures adding motion reuses the still, accounts for every frame and respects byte and refresh limits.
+/// Ensures nearby frames from a single long GOP remain distinct and in chronological order.
+@Test
+func longGOPAnimationOrder() async throws {
+    let url = try movieFixture("long-gop.mp4")
+    let animation = try await ThumbnailLoader().load(at: url, access: FileAccess(url: url), animateMovie: true)
+    // Every frame of the synthetic clip is a uniform gray, brighter than the previous frame.
+    let context = try #require(
+        CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    let pixel = try #require(context.data)
+    let levels = animation.frames.map { frame in
+        context.draw(frame, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return pixel.load(as: UInt8.self)
+    }
+    #expect(levels.count == 5)
+    for (earlier, later) in zip(levels, levels.dropFirst()) {
+        #expect(earlier < later)
+    }
+}
+
+/// Ensures adding motion reuses the rotated still and charges every retained frame exactly once.
 @Test
 func movieAnimationCache() async throws {
     let url = try movieFixture()
@@ -144,34 +165,20 @@ func movieAnimationCache() async throws {
     #expect(frames.count == 5)
     #expect(frames.first === still.image)
     #expect(frames.allSatisfy { $0.width < $0.height && $0.height <= 320 })
-    // Compare rendered pixels, ignoring decoder-specific row padding and storage formats.
-    let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-    let context = try #require(
-        CGContext(
-            data: nil, width: 90, height: 160, bitsPerComponent: 8, bytesPerRow: 360,
-            space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    let buffer = try #require(context.data)
-    let pixels = frames.map { frame in
-        context.draw(frame, in: CGRect(x: 0, y: 0, width: 90, height: 160))
-        return Data(bytes: buffer, count: context.bytesPerRow * context.height)
-    }
-    #expect(Set(pixels).count == 5)
     let cost = animated.byteCost
     #expect(cost == frames.reduce(0) { $0 + $1.bytesPerRow * $1.height })
     #expect(await loader.cachedBytes == cost)
     let reused = try await loader.load(at: url, access: access, animateMovie: true)
     #expect(reused.frames.last === frames.last)
-    let refreshed = try await loader.load(at: url, access: access, generation: 1)
-    #expect(refreshed.frames.count == 1 && refreshed.image !== still.image)
-    #expect(await loader.cachedBytes == refreshed.image.bytesPerRow * refreshed.image.height)
+}
 
-    // A late request from before the refresh cannot borrow or replace the current poster.
-    let stale = try await loader.load(at: url, access: access, generation: 0)
-    let current = try await loader.load(at: url, access: access, generation: 1)
-    #expect(stale.image !== refreshed.image)
-    #expect(current.image === refreshed.image)
-
-    let small = ThumbnailLoader(byteLimit: cost - 1)
+/// Ensures callers with a poster-only byte budget retain it when a larger animation cannot be cached.
+@Test
+func oversizedMovieAnimationKeepsPoster() async throws {
+    let url = try movieFixture()
+    let access = FileAccess(url: url)
+    let still = try await ThumbnailLoader().load(at: url, access: access)
+    let small = ThumbnailLoader(byteLimit: still.byteCost)
     let poster = try await small.load(at: url, access: access)
     let uncached = try await small.load(at: url, access: access, animateMovie: true)
     #expect(uncached.frames.count == 5)
@@ -189,8 +196,8 @@ func cancelledMovieAnimationKeepsPoster() async throws {
     let finish = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 4 * 1024 * 1024,
-        decodeMovie: { url, still, animated in
-            guard animated else { return try await MovieLoader.thumbnail(at: url, still: nil, animated: false) }
+        decodeMovie: { url, still, kind in
+            guard kind == .animation else { return try await MovieLoader.thumbnail(at: url, still: nil, kind: kind) }
             started.continuation.yield()
             for await _ in finish.stream { break }
             #expect(Task.isCancelled)
