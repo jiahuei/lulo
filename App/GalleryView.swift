@@ -1,19 +1,20 @@
 import AppKit
 import LuloCore
 import LuloImaging
+import QuartzCore
 
 private struct GalleryEntry: Equatable {
     let url: URL
-    let image: ImageEntry?
+    let media: MediaEntry?
 
     init(folder: URL) {
         url = folder
-        image = nil
+        media = nil
     }
 
-    init(image: ImageEntry) {
-        url = image.url
-        self.image = image
+    init(media: MediaEntry) {
+        url = media.url
+        self.media = media
     }
 }
 
@@ -33,7 +34,11 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private let collectionLayout = GalleryCollectionLayout()
     private let loader: ThumbnailLoader
     private var entries: [GalleryEntry] = []
-    private var folderAccess: FileAccess?
+    private var folderAccess: FileAccess? {
+        didSet {
+            if oldValue?.url != folderAccess?.url { movieAspectRatios.removeAll() }
+        }
+    }
     private var fileAccess: FileAccess?
     private var generation = 0
     private var selectedURL: URL?
@@ -41,6 +46,11 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
     private var fullPreview = false
+    private var animateVideoThumbnails = false
+    // Keep the last known shape across reloads, even while a filter hides the movie.
+    private var movieAspectRatios: [URL: Double] = [:]
+    private var movieTiles: [URL: NSImageView] = [:]
+    private var movieAnimations: [URL: Task<Void, Never>] = [:]
     private var readingDetails = false
     /// The poster shows the system folder icon instead of an image preview.
     private var posterShowsFolder = false
@@ -49,11 +59,14 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     var selectionChanged: ((URL) -> Void)?
     var openSelection: (() -> Void)?
     var clearFilters: (() -> Void)?
-    var openImage: (() -> Void)?
+    var openMedia: (() -> Void)?
 
     init(loader: ThumbnailLoader = ThumbnailLoader()) {
         self.loader = loader
         super.init(frame: .zero)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(updateMovieAnimations(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         collection.collectionViewLayout = collectionLayout
         collection.register(GalleryItem.self, forItemWithIdentifier: .init("Thumbnail"))
         collection.dataSource = self
@@ -65,7 +78,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collection.autoresizingMask = [.width]
         collection.setAccessibilityLabel("Folder gallery")
         collection.openSelection = { [weak self] in self?.openSelection?() }
-        collection.navigate = { [weak self] key in self?.navigate(key) }
+        collection.navigate = { [weak self] delta in self?.selectAdjacent(delta) }
+        collection.navigateVertically = { [weak self] delta in self?.selectVertical(delta) }
         scroll.documentView = collection
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -91,7 +105,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         caption.textColor = Theme.textPrimary
         caption.lineBreakMode = .byTruncatingMiddle
         exposure.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        viewButton.setAccessibilityLabel("View image")
+        viewButton.setAccessibilityLabel("View selected file")
         viewButton.target = self
         viewButton.action = #selector(openPoster)
         for view in [posterImage, caption, exposure, posterRating, viewButton] { poster.addSubview(view) }
@@ -193,11 +207,12 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func update(
-        images: [ImageEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
+        media: [MediaEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
         generation: Int,
         preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
-        let entries = folders.map(GalleryEntry.init(folder:)) + images.map(GalleryEntry.init(image:))
+        animateVideoThumbnails = preferences.animateVideoThumbnails
+        let entries = folders.map(GalleryEntry.init(folder:)) + media.map(GalleryEntry.init(media:))
         self.folderAccess = folderAccess
         self.fileAccess = fileAccess
         let mode = preferences.galleryLayout
@@ -218,13 +233,17 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.presentation = mode
         collectionLayout.targetSize = size
         collectionLayout.folderCount = folders.count
-        collectionLayout.aspectRatios = entries.map { entry in
-            guard let size = entry.image?.pixelSize, size.height > 0 else { return 1.5 }
-            return Double(size.width / size.height)
-        }
         if changed || layoutChanged {
             self.entries = entries
             self.generation = generation
+            if changed {
+                collectionLayout.aspectRatios = entries.map { entry in
+                    guard let size = entry.media?.pixelSize, size.height > 0 else {
+                        return movieAspectRatios[entry.url] ?? 1.5
+                    }
+                    return Double(size.width / size.height)
+                }
+            }
             if reordered {
                 cancelVisibleThumbnails()
                 collection.reloadData()
@@ -241,10 +260,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         heading.stringValue = folderAccess.url.lastPathComponent
         heading.maximumNumberOfLines = mode == .rows ? 1 : 3
         heading.lineBreakMode = mode == .rows ? .byTruncatingTail : .byWordWrapping
-        let imageCount = images.count == totalCount ? "\(totalCount) images" : "\(images.count) of \(totalCount) images"
+        let fileCount = media.count == totalCount ? "\(totalCount) files" : "\(media.count) of \(totalCount) files"
         let number =
             folders.isEmpty
-            ? imageCount : "\(folders.count) \(folders.count == 1 ? "folder" : "folders"), " + imageCount
+            ? fileCount : "\(folders.count) \(folders.count == 1 ? "folder" : "folders"), " + fileCount
         // Until the metadata arrives, the order and filter results are not final.
         if mode == .rows {
             count.stringValue = readingDetails ? "Reading details…" : number
@@ -252,7 +271,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             count.stringValue = number + ", reading details…"
         } else {
             count.stringValue =
-                number + (images.count == totalCount ? "" : " shown") + ", sorted by "
+                number + (media.count == totalCount ? "" : " shown") + ", sorted by "
                 + preferences.sort.rawValue.lowercased()
         }
         count.textColor = preferences.blurredBackground ? Theme.textPrimary : Theme.textSecondary
@@ -261,12 +280,12 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             if readingFolder {
                 emptyState.show("Reading folder…", detail: "", actionTitle: nil, action: nil)
             } else if totalCount == 0 {
-                emptyState.show("No images remaining", detail: "", actionTitle: "Open Image") {
-                    [weak self] in self?.openImage?()
+                emptyState.show("No files remaining", detail: "", actionTitle: "Open File") {
+                    [weak self] in self?.openMedia?()
                 }
             } else {
                 emptyState.show(
-                    "No images match the current filters.", detail: filterSummary, actionTitle: "Clear Filters"
+                    "No files match the current filters.", detail: filterSummary, actionTitle: "Clear Filters"
                 ) { [weak self] in self?.clearFilters?() }
             }
         }
@@ -275,28 +294,30 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         poster.isHidden = mode != .preview || entries.isEmpty
         heading.isHidden = entries.isEmpty
         count.isHidden = entries.isEmpty
-        // Reordering/filtering does not invalidate the selected image; refresh still does.
+        // Reordering/filtering does not invalidate the selected file; refresh still does.
         let selectedIndex = entries.firstIndex { $0.url == selectedURL }
         let selected = selectedIndex.map { entries[$0] }
-        let folderSelected = selected != nil && selected?.image == nil
+        let folderSelected = selected != nil && selected?.media == nil
         if self.selectedURL != selected?.url || refreshed {
             self.selectedURL = selected?.url
             fullPreview = false
+            posterImage.layer?.removeAnimation(forKey: "movieFrame")
             posterShowsFolder = folderSelected
             posterImage.image = folderSelected ? NSImage(named: NSImage.folderName) : nil
             posterImage.setAccessibilityLabel(selectedURL?.lastPathComponent)
             viewButton.title = folderSelected ? "Open" : "View"
-            viewButton.setAccessibilityLabel(folderSelected ? "Open folder" : "View image")
+            viewButton.setAccessibilityLabel(folderSelected ? "Open folder" : "View file")
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
             exposure.stringValue = ""
         }
-        posterRating.setRating(selected?.image?.rating)
+        posterRating.setRating(selected?.media?.rating)
         let paths: Set<IndexPath> = selectedIndex.map { [IndexPath(item: $0, section: 0)] } ?? []
         let selectionChanged = collection.selectionIndexPaths != paths
         if selectionChanged { collection.selectionIndexPaths = paths }
         needsLayout = true
         layoutSubtreeIfNeeded()
         if (changed || layoutChanged || selectionChanged) && !keepsScrollPosition { scrollSelectionIntoView() }
+        updateMovieAnimations()
     }
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
@@ -305,6 +326,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         posterShowsFolder = false
         posterImage.image = NSImage(cgImage: image, size: .zero)
         posterImage.setAccessibilityLabel(caption.stringValue)
+        updateMovieAnimations()
         needsLayout = true
         if let details {
             let fields = details.groups.first(where: { $0.name == "Exposure" })?.fields ?? []
@@ -343,6 +365,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.aspectRatios = []
         collectionLayout.invalidateLayout()
         selectedURL = nil
+        posterImage.layer?.removeAnimation(forKey: "movieFrame")
         posterShowsFolder = false
         posterImage.image = nil
         collection.reloadData()
@@ -351,7 +374,63 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     private func cancelVisibleThumbnails() {
+        for task in movieAnimations.values { task.cancel() }
+        movieAnimations.removeAll()
+        movieTiles.removeAll()
         for item in collection.visibleItems() { (item as? GalleryItem)?.cancelThumbnail() }
+    }
+
+    // A movie can be visible in both the grid and the poster. Share a single loop so they stay in sync.
+    @objc func updateMovieAnimations(_ notification: Notification? = nil) {
+        var wanted = Set<URL>()
+        if animateVideoThumbnails, !isHidden, window?.isKeyWindow == true,
+            window?.occlusionState.contains(.visible) == true,
+            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        {
+            wanted = Set(movieTiles.keys)
+            if !poster.isHidden, posterImage.image != nil, let selectedURL, !posterShowsFolder,
+                MediaFormat.isMovie(selectedURL)
+            {
+                wanted.insert(selectedURL)
+            }
+        }
+        for url in movieAnimations.keys where !wanted.contains(url) {
+            movieAnimations.removeValue(forKey: url)?.cancel()
+        }
+        for url in wanted where movieAnimations[url] == nil {
+            guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { continue }
+            movieAnimations[url] = Task { [weak self, loader, generation] in
+                do {
+                    // Give stills priority while scrolling and stagger neighboring movies.
+                    try await Task.sleep(for: .milliseconds(Int.random(in: 200...1000)))
+                    let thumbnail = try await loader.load(
+                        at: url, access: access, generation: generation, animateMovie: true)
+                    let frames = thumbnail.frames.map { NSImage(cgImage: $0, size: .zero) }
+                    guard frames.count > 1 else { return }
+                    var index = 0
+                    while !Task.isCancelled {
+                        try await Task.sleep(for: .seconds(1))
+                        guard let self, !Task.isCancelled else { return }
+                        index = (index + 1) % frames.count
+                        self.showMovieFrame(frames[index], at: url)
+                    }
+                } catch {
+                    // Keep the original thumbnail if additional frames are unavailable.
+                }
+            }
+        }
+    }
+
+    private func showMovieFrame(_ image: NSImage, at url: URL) {
+        func crossfade(_ view: NSImageView) {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.15
+            view.layer?.add(fade, forKey: "movieFrame")
+            view.image = image
+        }
+        if let tile = movieTiles[url] { crossfade(tile) }
+        if selectedURL == url, !poster.isHidden, posterImage.image != nil { crossfade(posterImage) }
     }
 
     /// Selects the previous (-1) or next (1) tile, including folder tiles, and wraps at either end.
@@ -365,16 +444,6 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             let next = collectionLayout.geometry.verticalNeighbor(of: index, direction: direction)
         else { return }
         selectionChanged?(entries[next].url)
-    }
-
-    private func navigate(_ key: UInt16) {
-        switch key {
-        case 123: selectAdjacent(-1)
-        case 124: selectAdjacent(1)
-        case 125: selectVertical(1)
-        case 126: selectVertical(-1)
-        default: break
-        }
     }
 
     @objc private func openPoster() { openSelection?() }
@@ -396,17 +465,39 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         _ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem,
         forRepresentedObjectAt indexPath: IndexPath
     ) {
-        guard let url = entries[indexPath.item].image?.url else { return }
+        guard let url = entries[indexPath.item].media?.url else { return }
         guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { return }
-        (item as? GalleryItem)?.presentation = presentation
-        (item as? GalleryItem)?.showRating(of: entries[indexPath.item])
-        (item as? GalleryItem)?.loadThumbnail(loader: loader, access: access, generation: generation)
+        guard let item = item as? GalleryItem else { return }
+        item.presentation = presentation
+        item.showRating(of: entries[indexPath.item])
+        item.loadThumbnail(loader: loader, access: access, generation: generation) {
+            [weak self] tile in
+            guard let self, let size = tile.image?.size, self.entries.indices.contains(indexPath.item),
+                self.entries[indexPath.item].url == url
+            else { return }
+            // Use the transformed thumbnail so folder discovery needn't open every movie to size Rows.
+            let ratio = Double(size.width / size.height)
+            self.movieAspectRatios[url] = ratio
+            if self.collectionLayout.aspectRatios[indexPath.item] != ratio {
+                self.collectionLayout.aspectRatios[indexPath.item] = ratio
+                if self.presentation == .rows { self.collectionLayout.invalidateLayout() }
+            }
+            self.movieTiles[url] = tile
+            self.updateMovieAnimations()
+        }
     }
 
     func collectionView(
         _ collectionView: NSCollectionView, didEndDisplaying item: NSCollectionViewItem,
         forRepresentedObjectAt indexPath: IndexPath
-    ) { (item as? GalleryItem)?.cancelThumbnail() }
+    ) {
+        guard let item = item as? GalleryItem else { return }
+        item.cancelThumbnail()
+        if let url = item.url, let tile = movieTiles[url], tile === item.imageView {
+            movieTiles[url] = nil
+            updateMovieAnimations()
+        }
+    }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         guard let path = indexPaths.first, entries.indices.contains(path.item) else { return }
@@ -451,7 +542,8 @@ private final class GalleryCollectionLayout: NSCollectionViewLayout {
 @MainActor
 private final class GalleryCollectionView: NSCollectionView {
     var openSelection: (() -> Void)?
-    var navigate: ((UInt16) -> Void)?
+    var navigate: ((Int) -> Void)?
+    var navigateVertically: ((Int) -> Void)?
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         if event.clickCount == 2, indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
@@ -461,8 +553,10 @@ private final class GalleryCollectionView: NSCollectionView {
     override func keyDown(with event: NSEvent) {
         if [36, 76].contains(event.keyCode) {
             openSelection?()
-        } else if (123...126).contains(event.keyCode) {
-            navigate?(event.keyCode)
+        } else if let delta = event.horizontalArrowDelta {
+            navigate?(delta)
+        } else if let delta = event.verticalArrowDelta {
+            navigateVertically?(delta)
         } else {
             super.keyDown(with: event)
         }
@@ -473,7 +567,7 @@ private final class GalleryCollectionView: NSCollectionView {
 private final class GalleryItem: NSCollectionViewItem {
     private let preview = GalleryThumbnailView()
     private let filename = NSTextField(labelWithString: "")
-    private var url: URL?
+    private(set) var url: URL?
     private var task: Task<Void, Never>?
     var presentation = GalleryLayout.rows { didSet { preview.presentation = presentation } }
     override var isSelected: Bool { didSet { preview.selected = isSelected } }
@@ -488,7 +582,7 @@ private final class GalleryItem: NSCollectionViewItem {
         cancelThumbnail()
         url = entry.url
         self.presentation = presentation
-        preview.isFolder = entry.image == nil
+        preview.format = entry.media?.format
         preview.filename = entry.url.lastPathComponent
         filename.stringValue = preview.filename
         showRating(of: entry)
@@ -496,11 +590,14 @@ private final class GalleryItem: NSCollectionViewItem {
         preview.selected = isSelected
     }
     func showRating(of entry: GalleryEntry) {
-        preview.rating = entry.image?.rating
-        let ratingDescription = entry.image?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
+        preview.rating = entry.media?.rating
+        let ratingDescription = entry.media?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
         preview.setAccessibilityLabel(preview.filename + (preview.isFolder ? ", folder" : ratingDescription))
     }
-    func loadThumbnail(loader: ThumbnailLoader, access: FileAccess, generation: Int) {
+
+    func loadThumbnail(
+        loader: ThumbnailLoader, access: FileAccess, generation: Int, movieReady: @escaping (NSImageView) -> Void
+    ) {
         cancelThumbnail()
         guard let url else { return }
         task = Task { [weak self] in
@@ -508,6 +605,10 @@ private final class GalleryItem: NSCollectionViewItem {
                 let loaded = try await loader.load(at: url, access: access, generation: generation)
                 guard !Task.isCancelled, let self, self.url == url else { return }
                 self.preview.image = NSImage(cgImage: loaded.image, size: .zero)
+                if self.preview.isMovie {
+                    self.preview.wantsLayer = true
+                    movieReady(self.preview)
+                }
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled, let self, self.url == url else { return }
                 self.preview.failed = true
@@ -518,6 +619,7 @@ private final class GalleryItem: NSCollectionViewItem {
     func cancelThumbnail() {
         task?.cancel()
         task = nil
+        preview.layer?.removeAnimation(forKey: "movieFrame")
         preview.image = nil
         preview.failed = false
     }
@@ -532,8 +634,10 @@ private final class GalleryItem: NSCollectionViewItem {
 
 @MainActor
 final class GalleryThumbnailView: NSImageView {
+    var format: MediaFormat? { didSet { needsDisplay = true } }
+    var isMovie: Bool { format?.isMovie == true }
     var rating: Int? { didSet { needsDisplay = true } }
-    var isFolder = false { didSet { needsDisplay = true } }
+    var isFolder: Bool { format == nil }
     var filename = "" { didSet { needsDisplay = true } }
     var failed = false { didSet { needsDisplay = true } }
     var presentation = GalleryLayout.rows { didSet { needsDisplay = true } }
@@ -618,16 +722,18 @@ final class GalleryThumbnailView: NSImageView {
             }
             caption.draw(in: bottom.insetBy(dx: 10, dy: 9))
         }
-        if image != nil, let rating, (1...5).contains(rating) {
+        if image != nil, isMovie || (1...5).contains(rating ?? 0) {
             let text = NSMutableAttributedString(
-                string: "★ \(rating)",
+                string: isMovie ? "▶ \(format?.rawValue ?? "")" : "★ \(rating ?? 0)",
                 attributes: [
                     .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
                     .foregroundColor: NSColor.white,
                 ])
-            text.addAttribute(
-                .foregroundColor, value: NSColor(srgbRed: 1, green: 0.835, blue: 0.29, alpha: 1),
-                range: NSRange(location: 0, length: 1))
+            if !isMovie {
+                text.addAttribute(
+                    .foregroundColor, value: NSColor(srgbRed: 1, green: 0.835, blue: 0.29, alpha: 1),
+                    range: NSRange(location: 0, length: 1))
+            }
             let size = text.size()
             let pill = NSRect(
                 x: tile.maxX - size.width - 17, y: isFlipped ? tile.minY + 7 : tile.maxY - size.height - 13,

@@ -246,10 +246,13 @@ final class ViewerBackground: NSView {
 final class ThumbnailSizeSlider: NSSlider {
     var galleryLayout = GalleryLayout.rows
     override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 123, 125: adjust(-1)
-        case 124, 126: adjust(1)
-        default: super.keyDown(with: event)
+        if let delta = event.horizontalArrowDelta {
+            adjust(delta)
+        } else if let delta = event.verticalArrowDelta {
+            // Up increases the slider value, while it moves toward an earlier gallery row.
+            adjust(-delta)
+        } else {
+            super.keyDown(with: event)
         }
     }
     override func accessibilityPerformIncrement() -> Bool { adjust(1) }

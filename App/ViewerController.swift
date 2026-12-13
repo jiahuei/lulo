@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class ViewerController: NSWindowController, NSWindowDelegate {
     private var session = ViewingSession(preferences: Preferences(defaults: .standard))
     private let canvas = ImageCanvas()
+    private let movie = MovieView(frame: .zero)
     private let thumbnailLoader = ThumbnailLoader()
     private lazy var gallery = GalleryView(loader: thumbnailLoader)
     private let galleryButton = CapsuleButton()
@@ -55,8 +56,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     /// Whether Gallery shows a listing whose metadata a running scan is still reading.
     private var readingDetails = false
     typealias DiscoverContents = @Sendable (
-        URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (ImageLoader.FolderContents) -> Void
-    ) throws -> ImageLoader.FolderContents
+        URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (MediaLoader.FolderContents) -> Void
+    ) throws -> MediaLoader.FolderContents
     typealias MoveToTrash = @Sendable (URL, FileAccess) async throws -> Void
     private let moveToTrash: MoveToTrash
     private var trashInProgress = false
@@ -82,15 +83,15 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var thumbnailGeneration = 0
     private var openedURL: URL? { fileAccess?.url }
     private let automaticallyRefresh: Bool
-    private var changeMonitor: ImageChangeMonitor?
+    private var changeMonitor: MediaChangeMonitor?
     private var automaticRefreshTask: Task<Void, Never>?
 
     init(
         imageStore: ImageStore = ImageStore(),
         discoverContents: @escaping DiscoverContents = {
-            try ImageLoader.contents(of: $0, isCancelled: $1, onListing: $2)
+            try MediaLoader.contents(of: $0, isCancelled: $1, onListing: $2)
         },
-        moveToTrash: @escaping MoveToTrash = { _ = try await ImageTrash().move(at: $0, access: $1) },
+        moveToTrash: @escaping MoveToTrash = { _ = try await MediaTrash().move(at: $0, access: $1) },
         automaticallyRefresh: Bool = true
     ) {
         self.imageStore = imageStore
@@ -130,7 +131,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         sizeSlider.identifier = .init("ThumbnailSize")
         for (control, label, action) in [
             (display, "Viewing mode", #selector(viewingModeChanged)),
-            (sorting, "Sort images by", #selector(preferencesChanged)),
+            (sorting, "Sort files by", #selector(preferencesChanged)),
             (direction, "Sort direction", #selector(preferencesChanged)),
             (galleryLayout, "Gallery layout", #selector(layoutChanged)),
         ] {
@@ -141,7 +142,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         ratingButtons = ["Unrated / 0 Stars", "1 Star", "2 Stars", "3 Stars", "4 Stars", "5 Stars"].map {
             NSButton(checkboxWithTitle: $0, target: self, action: #selector(filtersChanged))
         }
-        formatButtons = ImageFormat.allCases.map {
+        formatButtons = MediaFormat.allCases.map {
             NSButton(checkboxWithTitle: $0.rawValue, target: self, action: #selector(filtersChanged))
         }
         display.selectedIndex = 0
@@ -149,14 +150,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         direction.selectedIndex = session.preferences.ascending ? 0 : 1
         configureButton(
             parentFolder, title: "Parent Folder (⌘↑)", symbol: "arrow.up", action: #selector(openParentFolder))
-        configureButton(previous, title: "Previous image", symbol: "chevron.left", action: #selector(previousImage))
-        configureButton(next, title: "Next image", symbol: "chevron.right", action: #selector(nextImage))
+        configureButton(previous, title: "Previous file", symbol: "chevron.left", action: #selector(previousItem))
+        configureButton(next, title: "Next file", symbol: "chevron.right", action: #selector(nextItem))
         configureButton(info, title: "Show metadata", symbol: "sidebar.right", action: #selector(toggleSidebar))
         info.setButtonType(.toggle)
         info.showsSelection = true
-        configureButton(trash, title: "Move to Trash", symbol: "trash", action: #selector(trashCurrentImage))
+        configureButton(trash, title: "Move to Trash", symbol: "trash", action: #selector(trashCurrentMedia))
         configureButton(
-            refresh, title: "Refresh (⌘R)", symbol: "arrow.clockwise", action: #selector(refreshImages))
+            refresh, title: "Refresh (⌘R)", symbol: "arrow.clockwise", action: #selector(refreshMedia))
         configureButton(
             galleryButton, title: "Show gallery", symbol: "square.grid.2x2", action: #selector(toggleGallery))
         configureButton(
@@ -183,10 +184,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
 
-        metadataPanel.isHidden = true
-        gallery.isHidden = true
         let workspace = NSView()
-        for view in [canvas, gallery] {
+        for view in [canvas, movie, gallery] {
             view.translatesAutoresizingMaskIntoConstraints = false
             workspace.addSubview(view)
             NSLayoutConstraint.activate([
@@ -247,6 +246,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         ])
         canvas.zoomChanged = { [weak self] in self?.updateZoomStatus() }
         canvas.navigate = { [weak self] delta in self?.navigate(delta) }
+        movie.navigate = canvas.navigate
         canvas.modeChanged = { [weak self] mode in self?.display.selectedIndex = mode == .fit ? 0 : 1 }
         gallery.selectionChanged = { [weak self] url in
             guard let self else { return }
@@ -256,18 +256,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         gallery.openSelection = { [weak self] in self?.openGallerySelection() }
         gallery.clearFilters = { [weak self] in self?.clearFilters() }
-        gallery.openImage = { [weak self] in self?.openPanel() }
+        gallery.openMedia = { [weak self] in self?.openPanel() }
         canvas.resetZoom()
         canvas.showMessage(
-            "Open an image or folder.", detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, and WebP images.",
+            "Open an image, movie or folder.",
+            detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, MOV, and MP4 files.",
             actionTitle: "Open…", action: { [weak self] in self?.openPanel() })
-        updateStatus()
-        window.makeFirstResponder(canvas)
+        updateStatus(focusViewer: true)
     }
 
     private func configureButton(_ button: CapsuleButton, title: String, symbol: String, action: Selector) {
         let identifiers = [
-            "Show gallery": "Gallery", "Previous image": "Previous", "Next image": "Next",
+            "Show gallery": "Gallery", "Previous file": "Previous", "Next file": "Next",
             "Show metadata": "Metadata", "Move to Trash": "Trash", "Refresh (⌘R)": "Refresh", "Sort & Filter": "Browse",
         ]
         button.identifier = .init(identifiers[title] ?? title)
@@ -309,6 +309,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             [formatButtons[0], formatButtons[3]],
             [formatButtons[1], formatButtons[4]],
             [formatButtons[2], formatButtons[5]],
+            [formatButtons[6], formatButtons[7]],
         ])
         formats.rowSpacing = 6
         formats.columnSpacing = 10
@@ -372,13 +373,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func showMetadata(_ details: ImageDetails) { metadataPanel.show(details) }
 
-    var canTrashCurrentImage: Bool {
+    var canTrashCurrentMedia: Bool {
         !galleryVisible && session.selectedURL != nil && canvas.image != nil && !canvas.isLoading && !trashInProgress
             && window?.isVisible == true && window?.attachedSheet == nil
     }
 
-    @objc func trashCurrentImage() {
-        guard canTrashCurrentImage, let window, let url = session.selectedURL,
+    @objc func trashCurrentMedia() {
+        guard canTrashCurrentMedia, let window, let url = session.selectedURL,
             let access = url == openedURL ? fileAccess : folderAccess
         else { return }
         let generation = session.generation
@@ -394,11 +395,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             guard response == .alertSecondButtonReturn,
                 self.session.generation == generation, self.session.selectedURL == url
             else { return }
-            self.trashImage(at: url, access: access, generation: generation)
+            self.trashMedia(at: url, access: access, generation: generation)
         }
     }
 
-    private func trashImage(at url: URL, access: FileAccess, generation: Int) {
+    private func trashMedia(at url: URL, access: FileAccess, generation: Int) {
         trashInProgress = true
         prefetchTask?.cancel()
         updateStatus()
@@ -446,7 +447,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     @objc func openPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image, .folder]
+        panel.allowedContentTypes = [.image, .quickTimeMovie, .mpeg4Movie, .folder]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -459,13 +460,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let isFolder = values?.isDirectory == true && values?.isPackage != true
         beginSession()
         let access = FileAccess(url: url)
-        // The rating is unknown until the image is read, so a rating filter hides it until then.
+        // A still image matches no rating filter until its metadata has been read.
         session.open(
-            isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
+            isFolder ? nil : MediaFormat(url: url).map { MediaEntry(url: url, format: $0, metadataPending: true) })
         for button in ratingButtons + formatButtons { button.state = .off }
-        info.state = .off
-        info.setAccessibilityLabel("Show metadata")
-        metadataPanel.isHidden = true
         if isFolder {
             showFolder(access)
             return
@@ -474,12 +472,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         setGalleryVisible(false)
         let parent = url.deletingLastPathComponent().standardizedFileURL
         if let access = folderAccess, !access.url.hasSamePath(as: parent) { folderAccess = nil }
-        do { _ = try ImageLoader.validateFormat(url) } catch {
-            canvas.image = nil
-            canvas.showMessage(
-                "Can’t open this file.", detail: error.localizedDescription,
-                actionTitle: "Open Another Image…", action: { [weak self] in self?.openPanel() })
-            updateStatus()
+        do { _ = try MediaLoader.validateFormat(url) } catch {
+            showOpenFailure("Can’t open this file.", detail: error.localizedDescription)
             return
         }
         loadSelection()
@@ -487,7 +481,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         if folderAccess != nil {
             discoverFolder()
         } else {
-            // Yield so the directly opened image can display while the permission sheet is shown.
+            // Yield so the directly opened file can display while the permission sheet is shown.
             let generation = session.generation
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.session.generation == generation else { return }
@@ -496,9 +490,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private enum FolderRequest { case imageNavigation, gallery, parent }
+    private enum FolderRequest { case mediaNavigation, gallery, parent }
 
-    private func requestFolder(_ parent: URL, for purpose: FolderRequest = .imageNavigation) {
+    private func requestFolder(_ parent: URL, for purpose: FolderRequest = .mediaNavigation) {
         let generation = session.generation
         guard let window, folderPanel == nil else { return }
         let panel = NSOpenPanel()
@@ -507,7 +501,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         panel.message =
             purpose == .parent
             ? "Choose the parent folder to open it in Gallery."
-            : "Choose the image's containing folder to browse its images. Cancel to view only the opened image."
+            : "Choose the containing folder to browse images and movies. Cancel to view only the opened file."
         panel.prompt = "Allow Folder"
         panel.directoryURL = parent
         panel.canChooseFiles = false
@@ -527,7 +521,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 self.browseFolder(access, selecting: self.folderAccess?.url)
                 return
             }
-            // Keep the image visible if the grant is rejected. Gallery has nothing to show without a folder.
+            // Keep the file visible if the grant is rejected. Gallery has nothing to show without a folder.
             if self.useAuthorizedFolder(access), purpose == .gallery {
                 self.setGalleryVisible(true)
             }
@@ -535,7 +529,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     // The caller supplies the user's grant (or an owned test directory in the unsandboxed harness).
-    // Returns whether the grant covers the opened image's folder and is now in use.
+    // Returns whether the grant covers the opened file's folder and is now in use.
     @discardableResult
     func useAuthorizedFolder(_ access: FileAccess) -> Bool {
         guard let openedURL, access.url.hasSamePath(as: openedURL.deletingLastPathComponent()) else {
@@ -559,21 +553,24 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         (openedURL != nil || folderAccess != nil) && !trashInProgress && window?.attachedSheet == nil
     }
 
-    @objc func refreshImages() {
+    @objc func refreshMedia() {
         guard canRefresh else { return }
         automaticRefreshTask?.cancel()
         manualRefresh = true
         refreshContents()
     }
 
-    private func refreshContents() {
+    private func refreshContents(keepingMovie: Bool = false) {
         worker.cancelAllOperations()
         refreshRequest += 1
         refreshingFolder = folderAccess != nil
         cacheGeneration += 1
         thumbnailGeneration += 1
-        // A single authorized image can become visible again after its embedded rating changes.
-        loadSelection(reloadingOpenedImage: folderAccess == nil && !session.entries.isEmpty)
+        if !keepingMovie {
+            // A single authorized image can become visible again after its embedded rating changes.
+            let singleImage = folderAccess == nil && session.entries.first?.format.isMovie == false
+            loadSelection(reloadingOpenedImage: singleImage)
+        }
         discoverFolder()
     }
 
@@ -582,7 +579,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         automaticRefreshTask?.cancel()
         guard automaticallyRefresh, folderAccess != nil || fileAccess != nil else { return }
         let generation = session.generation
-        changeMonitor = ImageChangeMonitor(fileAccess: fileAccess, folderAccess: folderAccess) { [weak self] in
+        changeMonitor = MediaChangeMonitor(fileAccess: fileAccess, folderAccess: folderAccess) { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.session.generation == generation, self.changeMonitor != nil else { return }
                 self.automaticRefreshTask?.cancel()
@@ -591,10 +588,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     repeat {
                         do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                         guard let self, self.session.generation == generation else { return }
-                        if self.canRefresh {
+                        guard self.canRefresh else { continue }
+                        guard self.movie.isActive else {
                             self.refreshContents()
                             return
                         }
+                        // A sibling edit still needs a rescan, but shouldn't reset playback.
+                        let request = self.request
+                        let unchanged = await self.movie.isUnchanged(at: self.session.selectedURL)
+                        guard !Task.isCancelled else { return }
+                        guard self.request == request, self.canRefresh else { continue }
+                        self.refreshContents(keepingMovie: unchanged && self.movie.isActive)
+                        return
                     } while !Task.isCancelled
                 }
             }
@@ -615,25 +620,25 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation else { return }
-            // Keep directly opened hidden files/symlinks, but never resurrect a deleted image.
-            func omitsOpened(_ contents: ImageLoader.FolderContents) -> Bool {
+            // Keep directly opened hidden files/symlinks, but never resurrect a deleted file.
+            func omitsOpened(_ contents: MediaLoader.FolderContents) -> Bool {
                 guard !operation.isCancelled, let opened else { return false }
-                return !contents.images.contains { $0.url == opened.url }
+                return !contents.media.contains { $0.url == opened.url }
                     && FileManager.default.fileExists(atPath: opened.url.path)
             }
             let result = Result {
                 var contents = try discover(access.url, { operation.isCancelled }) { files in
                     guard showsListing else { return }
-                    var images = files.images
+                    var media = files.media
                     // Enumeration skips hidden files and symbolic links. List a directly opened one like the others,
                     // so the listing keeps its decoded details only if they describe the same file.
                     if let opened, omitsOpened(files) {
                         let createdAt = (try? opened.url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
-                        images.append(
-                            ImageEntry(
+                        media.append(
+                            MediaEntry(
                                 url: opened.url, format: opened.format, createdAt: createdAt, metadataPending: true))
                     }
-                    let listing = (images: images, folders: files.folders)
+                    let listing = (media: media, folders: files.folders)
                     _ = Task { @MainActor [weak self] in
                         try? await Task.sleep(until: listingDeadline, clock: .continuous)
                         guard let self, self.session.generation == generation, !operation.isCancelled,
@@ -644,8 +649,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 }
                 if let opened, omitsOpened(contents) {
                     // A finished scan has no pending entries. An unreadable opened image counts as unrated.
-                    let unread = ImageEntry(url: opened.url, format: opened.format, createdAt: opened.createdAt)
-                    contents.images.append(
+                    let unread = MediaEntry(url: opened.url, format: opened.format, createdAt: opened.createdAt)
+                    contents.media.append(
                         (try? ImageLoader.details(at: opened.url).entry) ?? (opened.metadataPending ? unread : opened))
                 }
                 return contents
@@ -671,19 +676,19 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     /// Shows a finished scan, or the files listed by a scan that is still reading their metadata.
-    private func show(_ contents: ImageLoader.FolderContents, scanned: Bool) {
-        // When filters hide every image, Gallery highlights the first folder without storing it.
+    private func show(_ contents: MediaLoader.FolderContents, scanned: Bool) {
+        // When filters hide every file, Gallery highlights the first folder without storing it.
         // Store it before a refresh changes the entries.
-        // Otherwise a new matching image takes the selection from that folder.
+        // Otherwise a new matching file takes the selection from that folder.
         if galleryVisible, folderScanned { selectedFolder = selectedGalleryFolder }
         folders = contents.folders
         if let folder = selectedFolder, !contents.folders.contains(folder) { selectedFolder = nil }
         let selected = session.selectedURL
-        if scanned { session.replaceEntries(contents.images) } else { session.showListing(contents.images) }
+        if scanned { session.replaceEntries(contents.media) } else { session.showListing(contents.media) }
         folderScanned = scanned
         readingDetails = !scanned
         // Store the default folder selection.
-        // Otherwise a later refresh that adds an image moves the selection to that image.
+        // Otherwise a later refresh that adds a file moves the selection to that file.
         if scanned, galleryVisible, selectedFolder == nil, session.selectedURL == nil {
             selectedFolder = contents.folders.first
         }
@@ -692,7 +697,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         prefetchNeighbor()
     }
 
-    /// Loads the selected image. When a folder listing or a filter change hides an image only because its file
+    /// Loads the selected file. When a folder listing or a filter change hides an image only because its file
     /// has not been read yet, `keepingUnreadImage` shows the empty state at once but lets the running read finish.
     /// Its completion records the rating, then shows the image if it matches the filters.
     private func loadSelection(reloadingOpenedImage: Bool = false, keepingUnreadImage: Bool = false) {
@@ -710,6 +715,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             updateStatus()
             return
         }
+        if movie.isActive { movie.stop() }
         let currentRequest = request
         guard let url = session.selectedURL ?? (reloadingOpenedImage ? openedURL : nil) else {
             showNoSelection()
@@ -717,9 +723,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         metadataPanel.clear()
         breadcrumb.rating.stringValue = ""
-        canvas.beginLoading()
         window?.title = url.lastPathComponent
         let access = url == openedURL ? fileAccess : folderAccess
+        if MediaFormat.isMovie(url), let access {
+            loadMovie(at: url, access: access)
+            return
+        }
+        canvas.beginLoading()
         let generation = cacheGeneration
         let store = imageStore
         activeLoad = (url, currentRequest)
@@ -755,19 +765,45 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 if self.folderAccess == nil,
                     let entry = self.session.entries.first(where: { $0.url == url && $0.metadataPending })
                 {
-                    self.session.updateEntry(ImageEntry(url: entry.url, format: entry.format))
+                    self.session.updateEntry(MediaEntry(url: entry.url, format: entry.format))
                 }
                 // A filter may have hidden the image while its read was kept running.
                 guard self.session.selectedURL == url else {
                     self.loadSelection()
                     return
                 }
-                self.canvas.image = nil
-                self.canvas.showMessage(
-                    "Can’t open this file.", detail: error.localizedDescription,
-                    actionTitle: "Open Another Image…", action: { [weak self] in self?.openPanel() })
-                self.updateStatus()
+                self.showOpenFailure("Can’t open this file.", detail: error.localizedDescription)
             }
+        }
+        updateStatus()
+    }
+
+    private func showOpenFailure(_ title: String, detail: String) {
+        canvas.image = nil
+        canvas.showMessage(
+            title, detail: detail, actionTitle: "Open Another File…", action: { [weak self] in self?.openPanel() })
+        updateStatus()
+    }
+
+    private func loadMovie(at url: URL, access: FileAccess) {
+        canvas.image = nil
+        canvas.showLoading(filename: url.lastPathComponent)
+        loadTask = Task { [weak self] in
+            await self?.movie.prepare(
+                at: url, access: access,
+                ready: { [weak self] in
+                    guard let self else { return }
+                    self.canvas.hideLoading()
+                    self.updateStatus()
+                    self.prefetchNeighbor()
+                },
+                failed: { [weak self] in
+                    guard let self else { return }
+                    self.movie.stop()
+                    self.showOpenFailure(
+                        "Can’t play this movie.",
+                        detail: "The file may be damaged, inaccessible, or use an unsupported codec.")
+                })
         }
         updateStatus()
     }
@@ -782,24 +818,28 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         updateStatus()
         if session.entries.isEmpty {
             canvas.showMessage(
-                "No images remaining", detail: "Open another image to continue.",
-                actionTitle: "Open Image", action: { [weak self] in self?.openPanel() })
+                "No files remaining", detail: "Open another file to continue.",
+                actionTitle: "Open File", action: { [weak self] in self?.openPanel() })
         } else {
             canvas.showMessage(
-                "No images match the current filters.", detail: filterSummary.stringValue,
+                "No files match the current filters.", detail: filterSummary.stringValue,
                 actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
         }
     }
 
-    /// The session's entry for an image. Preview checks use it to see when a hidden read has recorded the rating.
-    func recordedEntry(at url: URL) -> ImageEntry? { session.entries.first { $0.url == url } }
+    /// The session's entry for a file. Preview checks use it to see when a hidden read has recorded the rating.
+    func recordedEntry(at url: URL) -> MediaEntry? { session.entries.first { $0.url == url } }
 
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
-        guard !galleryVisible, canvas.image != nil, !canvas.isLoading, session.visibleEntries.count > 1 else { return }
+        guard !galleryVisible, !canvas.isLoading, canvas.image != nil || movie.isActive,
+            session.visibleEntries.count > 1
+        else { return }
         var neighbor = session
         neighbor.navigate(navigationDirection)
-        guard let url = neighbor.selectedURL, url != session.selectedURL else { return }
+        guard let url = neighbor.selectedURL, url != session.selectedURL, !MediaFormat.isMovie(url) else {
+            return
+        }
         let access = url == openedURL ? fileAccess : folderAccess
         guard let access else { return }
         let generation = cacheGeneration
@@ -811,13 +851,34 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private func updateStatus() {
+    var imageControlsEnabled: Bool {
+        !galleryVisible && !MediaFormat.isMovie(session.selectedURL)
+    }
+
+    private func updateSurfaces(focus: Bool) {
+        // The canvas owns loading and error messages until the player has a playable video track.
+        let surface: NSView = galleryVisible ? gallery : (movie.isActive && !canvas.isLoading ? movie : canvas)
+        // Status changes on the same surface must leave focus in controls such as the thumbnail slider.
+        guard focus || surface.isHidden else { return }
+        for view in [canvas, movie, gallery] { view.isHidden = view !== surface }
+        if galleryVisible {
+            gallery.focusSelection()
+        } else {
+            window?.makeFirstResponder(surface)
+        }
+    }
+
+    private func updateStatus(focusViewer: Bool = false) {
+        updateSurfaces(focus: focusViewer)
         let entries = session.visibleEntries
         galleryButton.isEnabled = galleryVisible ? session.selectedURL != nil : openedURL != nil || folderAccess != nil
         parentFolder.isHidden = !galleryVisible
         parentFolder.isEnabled = canOpenParentFolder
-        display.isEnabled = !galleryVisible
-        info.isEnabled = !galleryVisible
+        display.isEnabled = imageControlsEnabled
+        info.isEnabled = imageControlsEnabled
+        metadataPanel.isHidden = !info.isEnabled || !session.sidebarVisible
+        info.state = metadataPanel.isHidden ? .off : .on
+        info.setLabel(metadataPanel.isHidden ? "Show metadata" : "Hide metadata")
         refresh.isEnabled = canRefresh
         breadcrumb.rating.isHidden =
             galleryVisible || canvas.image == nil || canvas.isLoading || breadcrumb.rating.stringValue.isEmpty
@@ -831,20 +892,20 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         } else {
             status.stringValue =
                 openedURL == nil && folderAccess == nil
-                ? ImageFormat.allCases.map(\.rawValue).joined(separator: " · ") : "\(entries.count) images"
+                ? MediaFormat.allCases.map(\.rawValue).joined(separator: " · ") : "\(entries.count) files"
         }
         if changeMonitor?.isActive == false {
             status.stringValue += " · Automatic refresh unavailable; use Refresh"
         }
         previous.isEnabled = !entries.isEmpty || (galleryVisible && !folders.isEmpty)
         next.isEnabled = previous.isEnabled
-        // In Gallery, these buttons step through folders as well as images.
-        let item = galleryVisible ? "item" : "image"
+        // In Gallery, these buttons step through folders as well as files.
+        let item = galleryVisible ? "item" : "file"
         for (button, title) in [(previous, "Previous \(item)"), (next, "Next \(item)")] {
             button.toolTip = title
             button.setAccessibilityLabel(title)
         }
-        trash.isEnabled = canTrashCurrentImage
+        trash.isEnabled = canTrashCurrentMedia
         var filters: [String] = []
         let ratings = ratingButtons.filter { $0.state == .on }.map(\.title)
         let formats = formatButtons.filter { $0.state == .on }.map(\.title)
@@ -860,7 +921,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         browse.setAccessibilityLabel(browseLabel)
         if galleryVisible, let folderAccess {
             gallery.update(
-                images: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
+                media: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 folderAccess: folderAccess,
                 fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
                 totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
@@ -909,14 +970,15 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             gallery.focusSelection()
             return
         }
-        guard session.selectedURL != nil else { return }
+        guard let previous = session.selectedURL else { return }
         navigationDirection = delta < 0 ? -1 : 1
         session.navigate(delta)
+        if movie.isActive, session.selectedURL == previous { return }
         loadSelection()
     }
 
-    @objc func previousImage() { navigate(-1) }
-    @objc func nextImage() { navigate(1) }
+    @objc func previousItem() { navigate(-1) }
+    @objc func nextItem() { navigate(1) }
 
     @objc private func viewingModeChanged() {
         canvas.resetZoom(to: display.selectedIndex == 0 ? .fit : .actualSize)
@@ -931,10 +993,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func filtersChanged() {
-        session.filter = ImageFilter(
+        session.filter = MediaFilter(
             ratings: Set(ratingButtons.indices.filter { ratingButtons[$0].state == .on }),
             formats: Set(
-                ImageFormat.allCases.enumerated().compactMap { index, format in
+                MediaFormat.allCases.enumerated().compactMap { index, format in
                     formatButtons[index].state == .on ? format : nil
                 }))
         let previous = session.selectedURL
@@ -949,12 +1011,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     @objc func toggleSidebar() {
-        guard !galleryVisible else { return }
+        guard imageControlsEnabled else { return }
         session.sidebarVisible.toggle()
-        info.state = session.sidebarVisible ? .on : .off
-        info.setAccessibilityLabel(session.sidebarVisible ? "Hide metadata" : "Show metadata")
-        info.toolTip = session.sidebarVisible ? "Hide metadata" : "Show metadata"
-        metadataPanel.isHidden = !session.sidebarVisible
+        updateStatus()
     }
 
     @objc func toggleGallery() {
@@ -978,11 +1037,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         return url.standardizedFileURL.path != "/"
     }
 
-    /// Moves up one level: from an image to its folder in Gallery, or from a folder to its parent.
+    /// Moves up one level: from a file to its folder in Gallery, or from a folder to its parent.
     @objc func openParentFolder() {
         guard canOpenParentFolder else { return }
         guard galleryVisible, let access = folderAccess else {
-            // Gallery already shows the image's folder and requests access to it when needed.
+            // Gallery already shows the file's folder and requests access to it when needed.
             toggleGallery()
             return
         }
@@ -995,6 +1054,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     /// Ends the current session's background work and clears its state before another file or folder opens.
     private func beginSession() {
+        movie.stop()
         changeMonitor = nil
         automaticRefreshTask?.cancel()
         manualRefresh = false
@@ -1057,33 +1117,26 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func setGalleryVisible(_ visible: Bool) {
         galleryVisible = visible
-        galleryButton.toolTip = visible ? "Return to image" : "Show gallery"
-        galleryButton.setAccessibilityLabel(visible ? "Return to image" : "Show gallery")
-        canvas.isHidden = visible
-        gallery.isHidden = !visible
-        metadataPanel.isHidden = visible || !session.sidebarVisible
+        galleryButton.setLabel(visible ? "Return to viewer" : "Show gallery")
         if visible {
+            movie.stop()
             canvas.resetZoom()
             loadTask?.cancel()
             prefetchTask?.cancel()
             request += 1
         } else {
             gallery.clear()
-            // Opening the default image makes it the user's choice, so later metadata must not replace it.
+            // Opening the default file makes it the user's choice, so later metadata must not replace it.
             if let url = session.selectedURL { session.select(url) }
         }
-        updateStatus()
-        if visible {
-            gallery.focusSelection()
-        } else {
-            window?.makeFirstResponder(canvas)
-        }
+        updateStatus(focusViewer: true)
     }
 }
 
 extension ViewerController {
     var isGalleryVisible: Bool { galleryVisible }
     var selectedGalleryLayout: GalleryLayout { session.preferences.galleryLayout }
+    var animatesVideoThumbnails: Bool { session.preferences.animateVideoThumbnails }
     var isBlurredBackground: Bool { session.preferences.blurredBackground }
 
     @objc func showRows() { chooseLayout(.rows) }
@@ -1120,6 +1173,13 @@ extension ViewerController {
         session.preferences.save(to: .standard)
         updateStatus()
     }
+
+    func toggleVideoThumbnails() {
+        session.preferences.animateVideoThumbnails.toggle()
+        session.preferences.save(to: .standard)
+        updateStatus()
+    }
+
     @objc func toggleBlurredBackground() {
         session.preferences.blurredBackground.toggle()
         session.preferences.save(to: .standard)
@@ -1203,7 +1263,7 @@ extension ViewerController {
                 if blur { self.background.setImages(nil) }
             }
         }
-        if preview {
+        if preview, !MediaFormat.isMovie(url) {
             let store = imageStore
             let generation = cacheGeneration
             posterTask = Task { [weak self] in
@@ -1220,9 +1280,14 @@ extension ViewerController {
     }
 
     func windowWillClose(_ notification: Notification) {
+        movie.pausePlayback()
         manualRefresh = false
         updateRefreshAnimation()
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { gallery.updateMovieAnimations() }
+    func windowDidResignKey(_ notification: Notification) { gallery.updateMovieAnimations() }
+    func windowDidChangeOcclusionState(_ notification: Notification) { gallery.updateMovieAnimations() }
 
     func windowDidResize(_ notification: Notification) { updatePresentationControls() }
 
@@ -1253,14 +1318,14 @@ extension ViewerController: NSToolbarDelegate {
             breadcrumbWidth?.isActive = true
             breadcrumb.heightAnchor.constraint(equalToConstant: 34).isActive = true
             item.view = breadcrumb
-            item.label = "Current folder and image"
+            item.label = "Current folder and file"
             return item
         }
         let views: [NSView]
         switch identifier.rawValue {
         case "Files":
             let open = CapsuleButton()
-            configureButton(open, title: "Open image or folder", symbol: "photo", action: #selector(openPanel))
+            configureButton(open, title: "Open image, movie or folder", symbol: "photo", action: #selector(openPanel))
             views = [galleryButton, open, refresh]
             item.label = "Gallery, Open and Refresh"
         case "Navigation":
@@ -1282,7 +1347,7 @@ extension ViewerController: NSToolbarDelegate {
             sizeControls.spacing = 2
             sizeControls.alignment = .centerY
             views = [display, sizeControls, sizeDivider, blurred]
-            // Hiding every child also collapses the gallery-only stack in image mode.
+            // Hiding every child also collapses the gallery-only stack in the viewer.
             item.label = "Display"
         case "Actions":
             views = [browse, info, trash]

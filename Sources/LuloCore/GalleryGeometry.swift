@@ -41,11 +41,11 @@ public struct GalleryGeometry: Sendable {
     public let frames: [CGRect]
     public let height: Double
 
-    /// A wider gap than the 6-point tile gap marks where the folder group ends and the image group begins.
+    /// A wider gap than the 6-point tile gap marks where the folder group ends and the file group begins.
     static let groupSpacing = 18.0
 
     /// The first `leadingGroupCount` items (the folders) form their own group.
-    /// The remaining items (the images) start on a new row below that group, so folders and images never share a row.
+    /// The remaining items (the files) start on a new row below that group, so folders and files never share a row.
     public init(
         aspectRatios: [Double], width: Double, targetSize: Double, layout: GalleryLayout, leadingGroupCount: Int = 0
     ) {
