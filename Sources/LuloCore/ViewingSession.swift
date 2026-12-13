@@ -184,12 +184,15 @@ public struct ViewingSession: Sendable {
 
     /// Shows a folder's files before their metadata is read, keeping metadata that is already known.
     public mutating func showListing(_ listing: [ImageEntry]) {
-        // A pending entry from an earlier listing may describe a file that has since been replaced.
+        // Only an entry whose file was read has pixel dimensions. A directly opened image that is still decoding,
+        // a pending entry and an unreadable file have none, so the listing's details replace them.
         let known = Dictionary(
-            entries.lazy.filter { !$0.metadataPending }.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
-        let automatic = selectionIsAutomatic || selectedURL == nil
-        replaceEntries(listing.map { known[$0.url] ?? $0 })
-        selectionIsAutomatic = automatic
+            entries.lazy.filter { $0.pixelSize != nil }.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        replaceEntries(
+            listing.map { listed in
+                // A different creation date means the file was replaced since it was read.
+                known[listed.url].flatMap { $0.createdAt == listed.createdAt ? $0 : nil } ?? listed
+            })
     }
 
     public mutating func replaceEntries(_ entries: [ImageEntry]) {
@@ -222,7 +225,10 @@ public struct ViewingSession: Sendable {
 
     public mutating func reconcileSelection() {
         let visible = visibleEntries
-        if !visible.contains(where: { $0.url == selectedURL }) { selectedURL = visible.first?.url }
+        guard !visible.contains(where: { $0.url == selectedURL }) else { return }
+        selectedURL = visible.first?.url
+        // While a listing waits for metadata, the first image is only provisional, so the final order replaces it.
+        if entries.contains(where: \.metadataPending) { selectionIsAutomatic = true }
     }
 
     public mutating func navigate(_ delta: Int) {

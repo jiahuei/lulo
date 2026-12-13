@@ -457,9 +457,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let isFolder = values?.isDirectory == true && values?.isPackage != true
         beginSession()
         let access = FileAccess(url: url)
-        // The opened image's metadata is unknown until it is decoded, so a folder listing must not override it.
-        session.open(
-            isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
+        session.open(isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0) })
         for button in ratingButtons + formatButtons { button.state = .off }
         info.state = .off
         info.setAccessibilityLabel("Show metadata")
@@ -473,7 +471,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let parent = url.deletingLastPathComponent().standardizedFileURL
         if let access = folderAccess, !access.url.hasSamePath(as: parent) { folderAccess = nil }
         do { _ = try ImageLoader.validateFormat(url) } catch {
-            resolveUnreadable(url)
             canvas.image = nil
             canvas.showMessage(
                 "Can’t open this file.", detail: error.localizedDescription,
@@ -679,8 +676,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         if scanned, galleryVisible, selectedFolder == nil, session.selectedURL == nil {
             selectedFolder = contents.folders.first
         }
-        if session.selectedURL != selected { loadSelection() }
-        updateStatus()
+        // Loading a new selection also updates the status and Gallery.
+        if session.selectedURL != selected { loadSelection() } else { updateStatus() }
         prefetchNeighbor()
     }
 
@@ -739,11 +736,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
-                self.resolveUnreadable(url)
-                guard self.session.selectedURL == url else {
-                    self.loadSelection()
-                    return
-                }
                 self.canvas.image = nil
                 self.canvas.showMessage(
                     "Can’t open this file.", detail: error.localizedDescription,
@@ -752,12 +744,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
         }
         updateStatus()
-    }
-
-    /// An image that cannot be decoded has no metadata to wait for, so it sorts and filters as unrated.
-    private func resolveUnreadable(_ url: URL) {
-        guard let entry = session.entries.first(where: { $0.url == url }), entry.metadataPending else { return }
-        session.updateEntry(ImageEntry(url: entry.url, format: entry.format, createdAt: entry.createdAt))
     }
 
     private func prefetchNeighbor() {

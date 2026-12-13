@@ -1524,17 +1524,12 @@ enum RenderPreviews {
                 let next = toolbarControl(window, "Next") as? NSButton
             else { throw PreviewError.missingWindow }
             window.setContentSize(NSSize(width: 1000, height: 680))
-            func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-                let deadline = Date().addingTimeInterval(12)
-                while !ready() && Date() < deadline { settle() }
-                guard ready() else { throw PreviewError.galleryFailed(line: line) }
-            }
             func tiles() -> [GalleryThumbnailView] { galleryTiles(collection) }
             func labels() -> [String?] { tiles().map { $0.accessibilityLabel() } }
             func readsDetails() -> Bool { galleryReadsDetails(gallery) }
             viewer.open(folder)
             let names = sort == .name ? ["a.png", "b.png", "c.png"] : ["c.png", "b.png", "a.png"]
-            try waitUntil {
+            try waitForGallery {
                 labels() == ["Album, folder"] + names && tiles().dropFirst().allSatisfy { $0.image != nil }
             }
             guard gate.state.paused, !gate.state.finished, readsDetails(),
@@ -1548,13 +1543,20 @@ enum RenderPreviews {
                 sort == .name
                 ? ["a.png, 3 of 5 stars", "b.png, 1 of 5 stars", "c.png, 2 of 5 stars"]
                 : ["a.png, 3 of 5 stars", "c.png, 2 of 5 stars", "b.png, 1 of 5 stars"]
-            try waitUntil { labels() == ["Album, folder"] + ratings && !readsDetails() }
+            try waitForGallery { labels() == ["Album, folder"] + ratings && !readsDetails() }
             guard !gate.state.timedOut,
                 collection.selectionIndexPaths == [IndexPath(item: sort == .name ? 2 : 1, section: 0)],
                 sort == .rating || zip(tiles(), images).allSatisfy({ $0.image === $1 })
             else { throw PreviewError.galleryFailed(line: #line) }
         }
         print("Verified folder tiles and thumbnails before metadata, then ratings, final order, and selection.")
+    }
+
+    /// Runs the main loop until Gallery is ready, reporting the caller's line if it times out.
+    private static func waitForGallery(line: Int = #line, _ ready: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(12)
+        while !ready() && Date() < deadline { settle() }
+        guard ready() else { throw PreviewError.galleryFailed(line: line) }
     }
 
     /// The tiles that Gallery currently displays, in order.
@@ -1600,13 +1602,8 @@ enum RenderPreviews {
                 let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
             else { throw PreviewError.missingWindow }
             window.setContentSize(NSSize(width: 1000, height: 680))
-            func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-                let deadline = Date().addingTimeInterval(12)
-                while !ready() && Date() < deadline { settle() }
-                guard ready() else { throw PreviewError.galleryFailed(line: line) }
-            }
             viewer.open(folder)
-            try waitUntil {
+            try waitForGallery {
                 gate.state.paused && galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 48
             }
             guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)],
@@ -1614,15 +1611,15 @@ enum RenderPreviews {
             else { throw PreviewError.galleryFailed(line: #line) }
             if opensImage {
                 viewer.toggleGallery()
-                try waitUntil { window.title == "image47.png" }
+                try waitForGallery { window.title == "image47.png" }
                 gate.release()
-                try waitUntil { gate.state.finished }
+                try waitForGallery { gate.state.finished }
                 settle()
                 guard window.title == "image47.png", !gate.state.timedOut else {
                     throw PreviewError.galleryFailed(line: #line)
                 }
                 viewer.toggleGallery()
-                try waitUntil { !galleryReadsDetails(gallery) && !collection.selectionIndexPaths.isEmpty }
+                try waitForGallery { !galleryReadsDetails(gallery) && !collection.selectionIndexPaths.isEmpty }
                 // image47 has 4 stars and follows image00, which has 5.
                 guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
                     throw PreviewError.galleryFailed(line: #line)
@@ -1640,7 +1637,7 @@ enum RenderPreviews {
             guard position > 0, !selectionVisible() else { throw PreviewError.galleryFailed(line: #line) }
             gate.release()
             // The final order ends with the one-star images, the last of which is image04.
-            try waitUntil {
+            try waitForGallery {
                 !galleryReadsDetails(gallery)
                     && galleryTiles(collection).last?.accessibilityLabel() == "image04.png, 1 of 5 stars"
             }
@@ -1680,24 +1677,25 @@ enum RenderPreviews {
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.missingWindow }
         window.setContentSize(NSSize(width: 1000, height: 680))
-        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-            let deadline = Date().addingTimeInterval(12)
-            while !ready() && Date() < deadline { settle() }
-            guard ready() else { throw PreviewError.galleryFailed(line: line) }
-        }
         func labels() -> [String?] { galleryTiles(collection).map { $0.accessibilityLabel() } }
         viewer.open(folder)
-        try waitUntil { gate.state.paused && galleryReadsDetails(gallery) && labels() == ["c.png", "b.png", "a.png"] }
+        try waitForGallery {
+            gate.state.paused && galleryReadsDetails(gallery) && labels() == ["c.png", "b.png", "a.png"]
+        }
         // The refresh cancels the held scan, then fails to read the folder.
         viewer.refreshImages()
         gate.release()
-        try waitUntil { gate.state.scans == 2 && !galleryReadsDetails(gallery) }
+        func showsRetry() -> Bool {
+            descendants(root).compactMap { $0 as? NSTextField }
+                .contains { $0.stringValue == "Folder could not be read. Refresh to try again." }
+        }
+        try waitForGallery { gate.state.scans == 2 && !galleryReadsDetails(gallery) && showsRetry() }
         settle()
         guard labels() == ["c.png", "b.png", "a.png"], !galleryReadsDetails(gallery), gate.state.scans == 2 else {
             throw PreviewError.galleryFailed(line: #line)
         }
         viewer.refreshImages()
-        try waitUntil {
+        try waitForGallery {
             !galleryReadsDetails(gallery)
                 && labels() == ["a.png, 3 of 5 stars", "c.png, 2 of 5 stars", "b.png, 1 of 5 stars"]
         }

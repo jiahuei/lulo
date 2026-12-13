@@ -3,12 +3,16 @@ import Testing
 
 @testable import LuloCore
 
-private func entry(_ name: String, rating: Int? = nil, captured: Double? = nil, created: Double? = nil) -> ImageEntry {
+private func entry(
+    _ name: String, rating: Int? = nil, captured: Double? = nil, created: Double? = nil, read: Bool = false
+) -> ImageEntry {
     let url = URL(fileURLWithPath: "/synthetic/\(name)")
+    // Reading a file records its pixel dimensions, so `read` marks metadata that a listing keeps.
     return ImageEntry(
         url: url, format: ImageFormat(url: url)!,
         capturedAt: captured.map(Date.init(timeIntervalSince1970:)),
-        createdAt: created.map(Date.init(timeIntervalSince1970:)), rating: rating)
+        createdAt: created.map(Date.init(timeIntervalSince1970:)), rating: rating,
+        pixelSize: read ? CGSize(width: 3, height: 2) : nil)
 }
 
 private func names(_ session: ViewingSession) -> [String] {
@@ -351,7 +355,7 @@ func listingKeepsChosenSelection() {
     session.replaceEntries(files)
     #expect(session.selectedURL == files[1].url)
 
-    session.open(files[1])
+    session.open(entry("b.png", rating: 1, read: true))
     session.showListing(listing)
     #expect(session.entries.first { $0.url == files[1].url }?.rating == 1)
     session.replaceEntries(files)
@@ -410,7 +414,7 @@ func openingImageKeepsListingOrder() {
 func listingReplacesPendingEntries() {
     var session = ViewingSession(preferences: Preferences(sort: .timeTaken))
     // The directly opened image is not decoded yet, so the listing's creation date applies.
-    session.open(pending("b.png"))
+    session.open(entry("b.png"))
     session.showListing([pending("a.png", created: 10), pending("b.png", created: 5)])
     #expect(names(session) == ["b.png", "a.png"])
     session.filter = ImageFilter(ratings: [0])
@@ -429,11 +433,13 @@ func listingReplacesPendingEntries() {
 func filterKeepsSelectionAutomatic() {
     let files = [entry("a.png", rating: 5), entry("b.png", rating: 1), entry("c.jpg", rating: 3)]
     let listing = [pending("a.png"), pending("b.png"), pending("c.jpg")]
-    for choosesImage in [false, true] {
+    for (choosesImage, choosesHidden) in [(false, false), (true, false), (false, true)] {
         var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
         session.open(nil)
         session.showListing(listing)
         #expect(session.selectedURL == files[2].url)
+        // An explicit choice that the filter hides no longer counts once the filter picks another image.
+        if choosesHidden { session.select(files[2].url) }
         session.filter = ImageFilter(formats: [.png])
         session.reconcileSelection()
         #expect(session.selectedURL == files[1].url)
@@ -442,4 +448,20 @@ func filterKeepsSelectionAutomatic() {
         #expect(names(session) == ["a.png", "b.png"])
         #expect(session.selectedURL == (choosesImage ? files[1].url : files[0].url))
     }
+}
+
+/// Ensures a restarted scan keeps metadata read from an unchanged file, but not from a file that was replaced.
+@Test
+func listingDropsMetadataOfReplacedFiles() {
+    var session = ViewingSession(preferences: Preferences(sort: .timeTaken))
+    session.open(nil)
+    session.showListing([pending("a.png", created: 1), pending("b.png", created: 2)])
+    session.updateEntry(entry("a.png", rating: 5, created: 1, read: true))
+    session.showListing([pending("a.png", created: 1), pending("b.png", created: 2)])
+    #expect(session.entries.first?.rating == 5)
+    // The replacement has a later creation date, so the rating read from the old file no longer applies.
+    session.showListing([pending("a.png", created: 3), pending("b.png", created: 2)])
+    #expect(names(session) == ["b.png", "a.png"])
+    session.filter = ImageFilter(ratings: [5])
+    #expect(session.visibleEntries.isEmpty)
 }

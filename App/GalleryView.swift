@@ -205,7 +205,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let refreshed = self.generation != generation
         let changed = self.entries != entries || refreshed
         let layoutChanged = mode != presentation || size != targetSize
-        let reordered = refreshed || (changed && self.entries.map(\.url) != entries.map(\.url))
+        let reordered = refreshed || (changed && !self.entries.elementsEqual(entries, by: { $0.url == $1.url }))
         // Metadata arrives after the tiles. If the user has scrolled away from the selection, keep their place.
         let keepsScrollPosition =
             self.readingDetails && !readingDetails
