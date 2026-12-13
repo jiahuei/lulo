@@ -36,15 +36,15 @@ func trashRejectsInvalidTargets() async throws {
     let image = folder.appendingPathComponent("image.png")
     let directory = folder.appendingPathComponent("directory.png")
     let link = folder.appendingPathComponent("link.png")
-    let movie = folder.appendingPathComponent("video.MOV")
-    try Data().write(to: movie)
+    let movies = ["video.MOV", "video.mp4"].map { folder.appendingPathComponent($0) }
+    for movie in movies { try Data().write(to: movie) }
     let missing = folder.appendingPathComponent("missing.png")
     try fixture(at: image)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: image)
     let bytes = try Data(contentsOf: image)
     let trash = ImageTrash()
-    for url in [directory, link, missing, movie] {
+    for url in [directory, link, missing] + movies {
         await #expect(throws: (any Error).self) {
             try await trash.move(at: url, access: FileAccess(url: folder))
         }
@@ -57,6 +57,6 @@ func trashRejectsInvalidTargets() async throws {
     }
     #expect(try Data(contentsOf: image) == bytes)
     #expect(FileManager.default.fileExists(atPath: directory.path))
-    #expect(FileManager.default.fileExists(atPath: movie.path))
+    for movie in movies { #expect(FileManager.default.fileExists(atPath: movie.path)) }
     #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == image.path)
 }

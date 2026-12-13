@@ -127,6 +127,7 @@ enum RenderPreviews {
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
         try verifyMoviePlayback(fixture: fixture)
+        try verifyCameraMovies()
         print("Rendered native viewer previews and verified real-photo arrow navigation.")
         window.close()
     }
@@ -921,6 +922,52 @@ enum RenderPreviews {
         try verifyGalleryAnimation()
         try verifyRecovery()
         print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
+    }
+
+    /// Ensures the three supplied movies appear under their own filters and play through the native viewer.
+    private static func verifyCameraMovies() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fixtures = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures", isDirectory: true)
+        let names = [
+            "H264-420-8bit-LongGOP-AAC.mp4", "H264-420-8bit-LongGOP-PCM.MOV", "H265-420-10bit-LongGOP-PCM.MOV",
+        ]
+        for name in names {
+            try FileManager.default.copyItem(
+                at: fixtures.appendingPathComponent(name), to: folder.appendingPathComponent(name))
+        }
+        Preferences().save(to: .standard)
+        let viewer = ViewerController(automaticallyRefresh: false)
+        defer { viewer.window?.close() }
+        guard let window = viewer.window, let root = window.contentView,
+            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
+            let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.missingWindow }
+        viewer.open(folder)
+        try waitForGallery {
+            let tiles = galleryTiles(collection)
+            return tiles.count == names.count && tiles.allSatisfy { $0.isMovie && $0.image != nil }
+        }
+        let buttons = try filterCheckboxes(window)
+        guard let mp4 = buttons["MP4"], let mov = buttons["MOV"] else { throw PreviewError.missingFilterControls }
+        setFilter(mp4)
+        try waitForGallery { galleryTiles(collection).map(\.filename) == [names[0]] }
+        setFilter(mov)
+        try waitForGallery { galleryTiles(collection).count == names.count }
+        setFilter(mp4, on: false)
+        try waitForGallery { galleryTiles(collection).map(\.filename) == Array(names.dropFirst()) }
+        for name in names {
+            viewer.open(folder.appendingPathComponent(name))
+            try waitForGallery { !view.isHidden && view.player?.currentItem?.status == .readyToPlay }
+            guard let player = view.player, player.rate == 0, !viewer.imageControlsEnabled,
+                !viewer.canTrashCurrentImage, window.title == name
+            else { throw PreviewError.movieFailed(line: #line) }
+            player.isMuted = true
+            player.play()
+            try waitForGallery { player.currentTime().seconds > 0 }
+        }
+        print("Verified MP4 and MOV filters and native playback of all three supplied 4K clips.")
     }
 
     /// Ensures Rows keeps a known portrait ratio across size, layout, order, filter and refresh changes.

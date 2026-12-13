@@ -262,7 +262,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         canvas.resetZoom()
         canvas.showMessage(
             "Open an image, movie or folder.",
-            detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, and MOV files.",
+            detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, MOV, and MP4 files.",
             actionTitle: "Open…", action: { [weak self] in self?.openPanel() })
         updateStatus()
         window.makeFirstResponder(canvas)
@@ -312,7 +312,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             [formatButtons[0], formatButtons[3]],
             [formatButtons[1], formatButtons[4]],
             [formatButtons[2], formatButtons[5]],
-            [formatButtons[6], NSGridCell.emptyContentView],
+            [formatButtons[6], formatButtons[7]],
         ])
         formats.rowSpacing = 6
         formats.columnSpacing = 10
@@ -450,7 +450,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     @objc func openPanel() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.image, .quickTimeMovie, .folder]
+        panel.allowedContentTypes = [.image, .quickTimeMovie, .mpeg4Movie, .folder]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }

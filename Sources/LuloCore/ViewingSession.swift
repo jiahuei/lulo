@@ -8,8 +8,9 @@ public enum MediaFormat: String, CaseIterable, Sendable {
     case jpegXL = "JPEG XL"
     case webP = "WebP"
     case mov = "MOV"
+    case mp4 = "MP4"
 
-    public var isMovie: Bool { self == .mov }
+    public var isMovie: Bool { self == .mov || self == .mp4 }
 
     public static func isMovie(_ url: URL?) -> Bool {
         url.flatMap(Self.init(url:))?.isMovie == true
@@ -24,6 +25,7 @@ public enum MediaFormat: String, CaseIterable, Sendable {
         case "jxl": self = .jpegXL
         case "webp": self = .webP
         case "mov": self = .mov
+        case "mp4": self = .mp4
         default: return nil
         }
     }

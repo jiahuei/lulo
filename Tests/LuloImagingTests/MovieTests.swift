@@ -7,8 +7,8 @@ import Testing
 
 @testable import LuloImaging
 
-private func movieFixture() throws -> URL {
-    try #require(Bundle.module.url(forResource: "pattern", withExtension: "mov", subdirectory: "Fixtures"))
+private func movieFixture(_ name: String = "pattern.mov") throws -> URL {
+    try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
 }
 
 /// Ensures playback and preview assets cannot follow external media references or open remote URLs.
@@ -58,14 +58,45 @@ func movieDiscoveryAndThumbnails() async throws {
     #expect(try Data(contentsOf: source) == Data(contentsOf: movie))
 }
 
+/// Ensures the supplied 4K H.264 and HEVC clips have playable tracks and bounded, reusable movie previews.
+@Test(arguments: [
+    ("H264-420-8bit-LongGOP-AAC.mp4", MediaFormat.mp4),
+    ("H264-420-8bit-LongGOP-PCM.MOV", MediaFormat.mov),
+    ("H265-420-10bit-LongGOP-PCM.MOV", MediaFormat.mov),
+])
+func suppliedMoviePreviews(_ name: String, format: MediaFormat) async throws {
+    let url = try movieFixture(name)
+    let original = try Data(contentsOf: url)
+    #expect(try ImageLoader.validateFormat(url) == format)
+    #expect(throws: ImageLoadError.self) { try ImageLoader.decode(at: url) }
+    let asset = try MovieLoader.asset(at: url)
+    let playable = try await asset.load(.isPlayable)
+    #expect(playable)
+    let videos = try await asset.loadTracks(withMediaType: .video)
+    let video = try #require(videos.first)
+    let size = try await video.load(.naturalSize)
+    #expect(size == CGSize(width: 3840, height: 2160))
+    let audio = try await asset.loadTracks(withMediaType: .audio)
+    #expect(!audio.isEmpty)
+
+    let loader = ThumbnailLoader()
+    let access = FileAccess(url: url)
+    let poster = try await loader.load(at: url, access: access)
+    let animation = try await loader.load(at: url, access: access, animateMovie: true)
+    #expect(animation.image === poster.image)
+    #expect(animation.frames.count == 5)
+    #expect(animation.frames.allSatisfy { $0.width == 320 && $0.height == 180 })
+    #expect(try Data(contentsOf: url) == original)
+}
+
 /// Ensures a damaged movie remains selectable, invalidates cached pixels and can recover after replacement.
-@Test
-func movieThumbnailRecovery() async throws {
+@Test(arguments: ["pattern.mov", "H264-420-8bit-LongGOP-AAC.mp4"])
+func movieThumbnailRecovery(_ name: String) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let movie = folder.appendingPathComponent("video.mov")
-    let source = try movieFixture()
+    let movie = folder.appendingPathComponent(name)
+    let source = try movieFixture(name)
     let bytes = try Data(contentsOf: source)
     try bytes.write(to: movie)
     let access = FileAccess(url: movie)

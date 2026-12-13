@@ -19,6 +19,18 @@ The repository owner supplied and requested all five `DSCF2180-LR` files and `IM
 
 Tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, folder discovery, and unchanged source bytes. The files retain their original metadata; tests do not print personal metadata. Rendering fidelity and Finder integration still require the interactive macOS checklist.
 
+## Supplied 4K movies
+
+The repository owner supplied these three clips for regression testing on December 13, 2026. Each unmodified file contains five 3840 × 2160 video frames with 4:2:0 chroma and 48 kHz stereo audio.
+
+| File                             | Video                | Audio      |
+| -------------------------------- | -------------------- | ---------- |
+| `H264-420-8bit-LongGOP-AAC.mp4`  | H.264 High, 8-bit    | AAC-LC     |
+| `H264-420-8bit-LongGOP-PCM.MOV`  | H.264 High, 8-bit    | 24-bit PCM |
+| `H265-420-10bit-LongGOP-PCM.MOV` | HEVC Main 10, 10-bit | 24-bit PCM |
+
+Package tests verify playable video and audio tracks, thumbnail extraction, poster reuse and unchanged source bytes. The native viewer checks use temporary copies for filtering and muted playback. The clips are too short for checking audio quality or seeking.
+
 ## Synthetic QuickTime movie
 
 `pattern.mov` contains a half-second FFmpeg test pattern with H.264 video and silent 24-bit stereo PCM audio. Its 90-degree track transform turns the 640 × 360 frame into a portrait preview. The package and native viewer checks use it for thumbnail orientation, caching and playback. No camera footage or personal metadata is included.

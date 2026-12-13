@@ -639,7 +639,7 @@ func thumbnailsPrecedeAnimation() async throws {
     let folder = try thumbnailTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let movie = folder.appendingPathComponent("first.mov")
-    let other = folder.appendingPathComponent("other.mov")
+    let other = folder.appendingPathComponent("other.mp4")
     let photo = folder.appendingPathComponent("image.png")
     for url in [movie, other] { try Data().write(to: url) }
     try fixture(at: photo)
