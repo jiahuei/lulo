@@ -283,7 +283,7 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         defer { window.close() }
         viewer.open(first)
-        try waitUntil(dismissingPanelsIn: window) { canvas.image != nil && window.attachedSheet == nil }
+        try waitForSingleFile(in: window) { canvas.image != nil && !canvas.isLoading }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         viewer.showPreview()
         guard
@@ -508,9 +508,7 @@ enum RenderPreviews {
                 }
         }
         viewer.open(urls[0])
-        try waitUntil(dismissingPanelsIn: window) {
-            !canvas.isLoading && canvas.image != nil && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { !canvas.isLoading && canvas.image != nil }
         canvas.resetZoom(to: .actualSize)
         viewer.toggleGallery()
         guard gallery.isHidden, collection.numberOfItems(inSection: 0) == 0, canvas.zoom.mode == .actualSize else {
@@ -750,7 +748,7 @@ enum RenderPreviews {
         }
         // A new explicit open must close the gallery and discard its old cells and thumbnail requests.
         viewer.open(fixture)
-        try waitUntil(dismissingPanelsIn: window) {
+        try waitForSingleFile(in: window) {
             gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent
         }
         guard collection.numberOfItems(inSection: 0) == 0 else { throw PreviewError.galleryFailed(line: #line) }
@@ -785,7 +783,7 @@ enum RenderPreviews {
 
         func verifyPlaybackAndRefresh() throws {
             viewer.open(movie)
-            try waitUntil(dismissingPanelsIn: window) { !view.isHidden && window.attachedSheet == nil }
+            try waitForSingleFile(in: window) { !view.isHidden }
             guard let player = view.player, let item = player.currentItem, item.status == .readyToPlay,
                 player.rate == 0,
                 canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentImage
@@ -1077,7 +1075,7 @@ enum RenderPreviews {
         guard !viewer.canTrashCurrentImage, !trash.isEnabled else { throw PreviewError.trashFailed }
         viewer.open(first)
         guard !viewer.canTrashCurrentImage else { throw PreviewError.trashFailed }
-        try waitUntil(dismissingPanelsIn: window) { viewer.canTrashCurrentImage }
+        try waitForSingleFile(in: window) { viewer.canTrashCurrentImage }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 2" }
@@ -1106,10 +1104,10 @@ enum RenderPreviews {
 
         try confirmTrash()
         viewer.open(replacement)
-        try waitUntil(dismissingPanelsIn: window) { !canvas.isLoading && window.attachedSheet == nil }
+        try waitForSingleFile(in: window) { !canvas.isLoading }
         guard operation.pendingURL == second, window.title == "new.png" else { throw PreviewError.trashFailed }
         try operation.succeed()
-        try waitUntil(dismissingPanelsIn: window) { viewer.canTrashCurrentImage }
+        try waitUntil { viewer.canTrashCurrentImage }
         guard window.title == "new.png", FileManager.default.fileExists(atPath: replacement.path) else {
             throw PreviewError.trashFailed
         }
@@ -1801,16 +1799,18 @@ enum RenderPreviews {
         return folder
     }
 
-    /// Decline folder access only for checks that open files directly and supply a window.
-    private static func waitUntil(
-        dismissingPanelsIn window: NSWindow? = nil, timeout: TimeInterval = 15, line: Int = #line, _ ready: () -> Bool
-    ) throws {
+    private static func waitUntil(timeout: TimeInterval = 15, line: Int = #line, _ ready: () -> Bool) throws {
         let deadline = Date().addingTimeInterval(timeout)
-        while !ready() && Date() < deadline {
-            (window?.attachedSheet as? NSOpenPanel)?.cancel(nil)
-            settle()
-        }
+        while !ready() && Date() < deadline { settle() }
         guard ready() else { throw PreviewError.timedOut(line: line) }
+    }
+
+    /// A direct open can set the title and retain the previous image before the folder request appears.
+    /// Decline the actual sheet before checking the new file so it cannot block later automatic refreshes.
+    private static func waitForSingleFile(in window: NSWindow, line: Int = #line, _ ready: () -> Bool) throws {
+        try waitUntil(line: line) { window.attachedSheet is NSOpenPanel }
+        (window.attachedSheet as? NSOpenPanel)?.cancel(nil)
+        try waitUntil(line: line) { window.attachedSheet == nil && ready() }
     }
 
     private static func waitForGallery(line: Int = #line, _ ready: () -> Bool) throws {
@@ -2075,13 +2075,6 @@ enum RenderPreviews {
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first
         else { throw PreviewError.missingWindow }
-        func waitUntil(line: Int = #line, _ ready: () -> Bool) throws {
-            // Decline the folder request, so each image is a single-file session.
-            try waitForGallery(line: line) {
-                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
-                return window.attachedSheet == nil && ready()
-            }
-        }
         func shows(_ name: String) -> Bool { canvas.image != nil && !canvas.isLoading && window.title == name }
         func showsNoMatch() -> Bool {
             canvas.image == nil && !canvas.isLoading && window.title == "Lulo"
@@ -2089,7 +2082,7 @@ enum RenderPreviews {
                     .contains { $0.stringValue == "No files match the current filters." }
         }
         viewer.open(other)
-        try waitUntil { shows("other.png") }
+        try waitForSingleFile(in: window) { shows("other.png") }
         let boxes = try filterCheckboxes(window)
         guard let fiveStars = boxes["5 Stars"], let zeroStars = boxes["Unrated / 0 Stars"], let jpeg = boxes["JPEG"]
         else {
@@ -2103,7 +2096,7 @@ enum RenderPreviews {
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
         // Without JPEG, only the unknown rating hides five.png. Its read finishes and the rating matches.
         setFilter(jpeg, on: false)
-        try waitUntil { shows("five.png") }
+        try waitForSingleFile(in: window) { shows("five.png") }
         // A rating that the read reveals does not match keeps the filter message.
         func recordsRating(_ url: URL, _ rating: Int?) -> Bool {
             viewer.recordedEntry(at: url).map { !$0.metadataPending && $0.rating == rating } == true
@@ -2111,22 +2104,22 @@ enum RenderPreviews {
         viewer.open(one)
         setFilter(fiveStars)
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
-        try waitUntil { recordsRating(one, 1) }
+        try waitForSingleFile(in: window) { recordsRating(one, 1) }
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
         // Unrated also waits for the read: an unknown rating is not zero.
         viewer.open(five)
         setFilter(zeroStars)
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
-        try waitUntil { recordsRating(five, 5) }
+        try waitForSingleFile(in: window) { recordsRating(five, 5) }
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
         viewer.open(unrated)
         setFilter(zeroStars)
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
-        try waitUntil { shows("unrated.png") }
+        try waitForSingleFile(in: window) { shows("unrated.png") }
         viewer.open(five)
         setFilter(fiveStars)
         viewer.open(other)
-        try waitUntil { shows("other.png") }
+        try waitForSingleFile(in: window) { shows("other.png") }
         settle()
         guard shows("other.png") else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified filters during a direct load clear the old image and let the read decide whether it shows.")
@@ -2153,9 +2146,7 @@ enum RenderPreviews {
             let idle = refresh.glyph
         else { throw PreviewError.refreshFailed(line: #line) }
         viewer.open(imageURL)
-        try waitUntil(dismissingPanelsIn: window) {
-            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { canvas.image != nil && !canvas.isLoading }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil { gate.state.paused }
         settle()
@@ -2202,9 +2193,7 @@ enum RenderPreviews {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
         }
         viewer.open(first)
-        try waitUntil(dismissingPanelsIn: window) {
-            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { canvas.image != nil && !canvas.isLoading }
         guard refresh.isEnabled, hasStatus("1 of 1"),
             let rating = toolbarControl(window, "BreadcrumbRating") as? RatingChip,
             rating.stringValue == "★ 1"
@@ -2355,9 +2344,7 @@ enum RenderPreviews {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == text }
         }
         viewer.open(first)
-        try waitUntil(dismissingPanelsIn: window) {
-            canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { canvas.image != nil && !canvas.isLoading }
         // Give the single-file monitor its initial snapshot before replacing the file.
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         try makeFixture(at: second, rating: 2)
@@ -2371,9 +2358,7 @@ enum RenderPreviews {
         let link = folder.appendingPathComponent("link.png")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: first)
         viewer.open(link)
-        try waitUntil(dismissingPanelsIn: window) {
-            window.title == "link.png" && canvas.image != nil && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { window.title == "link.png" && canvas.image != nil && !canvas.isLoading }
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         try makeFixture(at: first, rating: 5, orientation: 6)
         try waitUntil { hasLabel("★ 5") && canvas.image?.height == 1200 && !canvas.isLoading }
@@ -2386,9 +2371,7 @@ enum RenderPreviews {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: second)
         try waitUntil { hasLabel("★ 2") && !canvas.isLoading }
         viewer.open(first)
-        try waitUntil(dismissingPanelsIn: window) {
-            window.title == "a.png" && canvas.image != nil && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { window.title == "a.png" && canvas.image != nil && !canvas.isLoading }
         try FileManager.default.removeItem(at: link)
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil { hasLabel("1 of 2") }
@@ -2416,9 +2399,7 @@ enum RenderPreviews {
         let other = otherFolder.appendingPathComponent("new.png")
         try makeFixture(at: other)
         viewer.open(other)
-        try waitUntil(dismissingPanelsIn: window) {
-            window.title == "new.png" && !canvas.isLoading && window.attachedSheet == nil
-        }
+        try waitForSingleFile(in: window) { window.title == "new.png" && !canvas.isLoading }
         try FileManager.default.removeItem(at: third)
         RunLoop.current.run(until: Date().addingTimeInterval(1.2))
         guard window.title == "new.png", canvas.image != nil, hasLabel("1 of 1") else {
