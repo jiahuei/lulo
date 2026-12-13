@@ -32,11 +32,13 @@ func movieDiscoveryAndThumbnails() async throws {
     try fixture(at: folder.appendingPathComponent("photo.png"))
     let album = folder.appendingPathComponent("album.mov", isDirectory: true)
     try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
-    let (entries, folders) = try ImageLoader.contents(of: folder) { listing in
-        #expect(listing.images.filter(\.metadataPending).map(\.format) == [.png])
-        #expect(listing.images.contains { $0.url == movie })
-    }
-    #expect(!entries.contains(where: \.metadataPending))
+    let (entries, folders) = try ImageLoader.contents(
+        of: folder,
+        onListing: { listing in
+            #expect(listing.images.filter(\.metadataPending).map(\.format) == [.png])
+            #expect(listing.images.contains { $0.url == movie })
+        })
+    #expect(!entries.contains { $0.metadataPending })
     #expect(folders == [album])
     #expect(Set(entries.map(\.format)) == [.mov, .png])
     let entry = try #require(entries.first { $0.url == movie })
