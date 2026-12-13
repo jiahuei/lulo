@@ -459,7 +459,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let isFolder = values?.isDirectory == true && values?.isPackage != true
         beginSession()
         let access = FileAccess(url: url)
-        session.open(isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0) })
+        // The rating is unknown until the image is read, so a rating filter hides it until then.
+        session.open(
+            isFolder ? nil : ImageFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
         for button in ratingButtons + formatButtons { button.state = .off }
         info.state = .off
         info.setAccessibilityLabel("Show metadata")
@@ -749,6 +751,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             } catch {
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
                 self.activeLoad = nil
+                // Without a folder scan, nothing else will read the rating. Treat the image as unrated, as before.
+                if self.folderAccess == nil,
+                    let entry = self.session.entries.first(where: { $0.url == url && $0.metadataPending })
+                {
+                    self.session.updateEntry(ImageEntry(url: entry.url, format: entry.format))
+                }
                 // A filter may have hidden the image while its read was kept running.
                 guard self.session.selectedURL == url else {
                     self.loadSelection()
@@ -770,6 +778,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         breadcrumb.rating.stringValue = ""
         canvas.image = nil
         window?.title = "Lulo"
+        // The message shows the current filter summary, which the status update prepares.
+        updateStatus()
         if session.entries.isEmpty {
             canvas.showMessage(
                 "No images remaining", detail: "Open another image to continue.",
@@ -779,8 +789,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 "No images match the current filters.", detail: filterSummary.stringValue,
                 actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
         }
-        updateStatus()
     }
+
+    /// The session's entry for an image. Preview checks use it to see when a hidden read has recorded the rating.
+    func recordedEntry(at url: URL) -> ImageEntry? { session.entries.first { $0.url == url } }
 
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
@@ -927,9 +939,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 }))
         let previous = session.selectedURL
         session.reconcileSelection()
-        updateStatus()
+        // Loading the selection updates the status, including the filter summary.
         if session.selectedURL != previous || (session.selectedURL == nil && !session.entries.isEmpty) {
             loadSelection(keepingUnreadImage: true)
+        } else {
+            updateStatus()
         }
         prefetchNeighbor()
     }

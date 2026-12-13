@@ -366,6 +366,12 @@ func listingKeepsChosenSelection() {
 @Test
 func pendingRatingMatchesNoRatingFilter() {
     var session = ViewingSession()
+    // A directly opened image's rating is unknown until it is read.
+    session.open(pending("a.png"))
+    session.filter = ImageFilter(ratings: [0])
+    #expect(session.visibleEntries.isEmpty)
+    session.updateEntry(entry("a.png", read: true))
+    #expect(names(session) == ["a.png"])
     session.open(nil)
     session.filter = ImageFilter(ratings: [0])
     session.showListing([pending("a.png"), pending("b.jpg")])

@@ -1788,9 +1788,11 @@ enum RenderPreviews {
         defer { try? FileManager.default.removeItem(at: folder) }
         let five = folder.appendingPathComponent("five.png")
         let one = folder.appendingPathComponent("one.png")
+        let unrated = folder.appendingPathComponent("unrated.png")
         let other = folder.appendingPathComponent("other.png")
         try makeFixture(at: five, rating: 5)
         try makeFixture(at: one, rating: 1)
+        try makeFixture(at: unrated)
         try makeFixture(at: other, rating: 3)
         let viewer = ViewerController(automaticallyRefresh: false)
         defer { viewer.window?.close() }
@@ -1813,7 +1815,8 @@ enum RenderPreviews {
         viewer.open(other)
         try waitUntil { shows("other.png") }
         let boxes = try filterCheckboxes(window)
-        guard let fiveStars = boxes["5 Stars"], let jpeg = boxes["JPEG"] else {
+        guard let fiveStars = boxes["5 Stars"], let zeroStars = boxes["Unrated / 0 Stars"], let jpeg = boxes["JPEG"]
+        else {
             throw PreviewError.missingFilterControls
         }
         // The filters apply before the decode finishes, so other.png must leave the canvas at once.
@@ -1826,11 +1829,24 @@ enum RenderPreviews {
         setFilter(jpeg, on: false)
         try waitUntil { shows("five.png") }
         // A rating that the read reveals does not match keeps the filter message.
+        func recordsRating(_ url: URL, _ rating: Int?) -> Bool {
+            viewer.recordedEntry(at: url).map { !$0.metadataPending && $0.rating == rating } == true
+        }
         viewer.open(one)
         setFilter(fiveStars)
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
-        for _ in 0..<5 { settle() }
+        try waitUntil { recordsRating(one, 1) }
         guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        // Unrated also waits for the read: an unknown rating is not zero.
+        viewer.open(five)
+        setFilter(zeroStars)
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        try waitUntil { recordsRating(five, 5) }
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        viewer.open(unrated)
+        setFilter(zeroStars)
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        try waitUntil { shows("unrated.png") }
         viewer.open(five)
         setFilter(fiveStars)
         viewer.open(other)
