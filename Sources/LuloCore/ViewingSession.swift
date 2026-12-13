@@ -31,7 +31,7 @@ public enum MediaFormat: String, CaseIterable, Sendable {
     }
 }
 
-public struct ImageEntry: Equatable, Sendable {
+public struct MediaEntry: Equatable, Sendable {
     public let url: URL
     public let format: MediaFormat
     public let capturedAt: Date?
@@ -109,7 +109,7 @@ public struct Preferences: Equatable, Sendable {
 }
 
 /// Checked values in each group; an empty set leaves that group unrestricted.
-public struct ImageFilter: Equatable, Sendable {
+public struct MediaFilter: Equatable, Sendable {
     public var ratings: Set<Int>
     public var formats: Set<MediaFormat>
 
@@ -129,15 +129,15 @@ public struct ViewingSession: Sendable {
             }
         }
     }
-    public var filter = ImageFilter() {
+    public var filter = MediaFilter() {
         didSet { if filter != oldValue { rebuildVisibleEntries() } }
     }
     public var sidebarVisible = false
-    public private(set) var entries: [ImageEntry] = []
+    public private(set) var entries: [MediaEntry] = []
     public private(set) var selectedURL: URL?
     public private(set) var generation = 0
     /// Whether the selection was made automatically while a folder listing waits for metadata.
-    /// Selecting, navigating or opening an image makes it the user's choice.
+    /// Selecting, navigating or opening a file makes it the user's choice.
     private var selectionIsAutomatic = false
     /// Whether the entries come from a folder listing whose scan has not finished. Until it finishes, one rule
     /// orders every entry, so decoding images one at a time, including the last pending one, cannot move them.
@@ -148,11 +148,11 @@ public struct ViewingSession: Sendable {
     }
 
     // Navigation and status reads share the same order; only its inputs trigger sorting.
-    public private(set) var visibleEntries: [ImageEntry] = []
+    public private(set) var visibleEntries: [MediaEntry] = []
 
     private mutating func rebuildVisibleEntries() {
         visibleEntries = entries.filter {
-            // A pending rating is unknown, so it must not match the filter for unrated images.
+            // A pending rating is unknown, so it must not match the filter for unrated files.
             (filter.ratings.isEmpty || (!$0.metadataPending && filter.ratings.contains($0.rating ?? 0)))
                 && (filter.formats.isEmpty || filter.formats.contains($0.format))
         }.sorted { left, right in
@@ -182,13 +182,13 @@ public struct ViewingSession: Sendable {
         }
     }
 
-    public mutating func open(_ entry: ImageEntry?) {
+    public mutating func open(_ entry: MediaEntry?) {
         generation += 1
         entries = entry.map { [$0] } ?? []
         selectedURL = entry?.url
         selectionIsAutomatic = false
         orderIsProvisional = false
-        filter = ImageFilter()
+        filter = MediaFilter()
         visibleEntries = entries
         sidebarVisible = false
     }
@@ -200,7 +200,7 @@ public struct ViewingSession: Sendable {
     }
 
     /// Shows a folder's files before their metadata is read, keeping metadata that is already known.
-    public mutating func showListing(_ listing: [ImageEntry]) {
+    public mutating func showListing(_ listing: [MediaEntry]) {
         // Only an entry whose file was read has pixel dimensions. A directly opened image that is still decoding,
         // a pending entry and an unreadable file have none, so the listing's details replace them.
         let known = Dictionary(
@@ -213,12 +213,12 @@ public struct ViewingSession: Sendable {
     }
 
     /// Shows a finished scan, whose order is final.
-    public mutating func replaceEntries(_ entries: [ImageEntry]) {
+    public mutating func replaceEntries(_ entries: [MediaEntry]) {
         setEntries(entries, provisional: false)
     }
 
-    private mutating func setEntries(_ entries: [ImageEntry], provisional: Bool) {
-        // Metadata can change the order. Select the new first image unless the user chose one.
+    private mutating func setEntries(_ entries: [MediaEntry], provisional: Bool) {
+        // Metadata can change the order. Select the new first file unless the user chose one.
         if selectionIsAutomatic { selectedURL = nil }
         selectionIsAutomatic = false
         orderIsProvisional = provisional
@@ -227,14 +227,14 @@ public struct ViewingSession: Sendable {
         reconcileSelection()
     }
 
-    public mutating func updateEntry(_ entry: ImageEntry) {
+    public mutating func updateEntry(_ entry: MediaEntry) {
         guard let index = entries.firstIndex(where: { $0.url == entry.url }), entries[index] != entry else { return }
         entries[index] = entry
         rebuildVisibleEntries()
         reconcileSelection()
     }
 
-    /// Removes an entry only after its file was successfully trashed, keeping the next visible image selected.
+    /// Removes an entry only after its file was successfully trashed, keeping the next visible file selected.
     public mutating func removeEntry(at url: URL) {
         let removedIndex = visibleEntries.firstIndex(where: { $0.url == url })
         let wasSelected = selectedURL == url
@@ -250,7 +250,7 @@ public struct ViewingSession: Sendable {
         let visible = visibleEntries
         guard !visible.contains(where: { $0.url == selectedURL }) else { return }
         selectedURL = visible.first?.url
-        // While a listing waits for metadata, the first image is only provisional, so the final order replaces it.
+        // While a listing waits for metadata, the first file is only provisional, so the final order replaces it.
         if orderIsProvisional { selectionIsAutomatic = true }
     }
 
@@ -271,7 +271,7 @@ public struct ViewingSession: Sendable {
         selectedURL = url
     }
 
-    private func isMissingSortValue(_ entry: ImageEntry) -> Bool {
+    private func isMissingSortValue(_ entry: MediaEntry) -> Bool {
         switch preferences.sort {
         case .rating: return orderIsProvisional || entry.rating == nil
         case .timeTaken: return entry.createdAt == nil && (orderIsProvisional || entry.capturedAt == nil)

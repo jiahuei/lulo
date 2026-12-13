@@ -1,7 +1,6 @@
 import Foundation
 import ImageIO
 import LuloCore
-import UniformTypeIdentifiers
 
 public struct MetadataGroup: Sendable {
     public let name: String
@@ -14,7 +13,7 @@ public struct MetadataField: Sendable {
 }
 
 public struct ImageDetails: Sendable {
-    public let entry: ImageEntry
+    public let entry: MediaEntry
     public let width: Int
     public let height: Int
     public let groups: [MetadataGroup]
@@ -35,117 +34,17 @@ public struct ImageDetails: Sendable {
     }
 }
 
-public enum ImageLoadError: LocalizedError {
-    case raw, unsupported, unreadable, tooLarge
-
-    public var errorDescription: String? {
-        switch self {
-        case .raw: return "RAW images are not supported."
-        case .unsupported: return "This image format is not supported."
-        case .unreadable: return "This image could not be read. It may be missing, damaged, or inaccessible."
-        case .tooLarge: return "This image exceeds the 64 megapixel decoding limit."
-        }
-    }
-}
-
 public enum ImageLoader {
     // Each decoded image is bounded to roughly 256 MiB for 8-bit RGBA pixels.
     // ImageStore separately bounds cached images; Image I/O uses additional working memory.
     public static let maximumPixelCount = 64_000_000
 
-    public static func validateFormat(_ url: URL) throws -> MediaFormat {
-        if let format = MediaFormat(url: url) { return format }
-        let rawExtensions = [
-            "raw", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "rwl", "3fr",
-            "fff", "iiq", "kdc", "dcr", "mos", "mrw", "x3f", "srw",
-        ]
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) == true
-            || rawExtensions.contains(url.pathExtension.lowercased())
-        {
-            throw ImageLoadError.raw
-        }
-        throw ImageLoadError.unsupported
-    }
-
-    static func validateStillImage(_ url: URL) throws -> MediaFormat {
-        let format = try validateFormat(url)
-        guard !format.isMovie else { throw ImageLoadError.unsupported }
-        return format
-    }
-
-    public static func discover(
-        in folder: URL, isCancelled: @Sendable () -> Bool = { false }
-    ) throws -> [ImageEntry] {
-        try contents(of: folder, isCancelled: isCancelled).images
-    }
-
-    public typealias FolderContents = (images: [ImageEntry], folders: [URL])
-
-    /// Lists supported files and immediate subfolders, then reads metadata for still images.
-    /// `onListing` receives every file before its metadata is read, because reading metadata takes most of the time.
-    public static func contents(
-        of folder: URL, isCancelled: @Sendable () -> Bool = { false },
-        onListing: (FolderContents) -> Void = { _ in }
-    ) throws -> FolderContents {
-        try contents(
-            of: folder, isCancelled: isCancelled, onListing: onListing, readEntry: { try details(at: $0).entry })
-    }
-
-    // The metadata-read boundary allows deterministic cancellation tests without timing Image I/O.
-    static func contents(
-        of folder: URL, isCancelled: @Sendable () -> Bool, onListing: (FolderContents) -> Void = { _ in },
-        readEntry: @Sendable (URL) throws -> ImageEntry
-    ) throws -> FolderContents {
-        func checkCancellation() throws {
-            if isCancelled() { throw CancellationError() }
-        }
-        try checkCancellation()
-        let keys: Set<URLResourceKey> = [
-            .isRegularFileKey, .isDirectoryKey, .isPackageKey, .isSymbolicLinkKey, .creationDateKey,
-        ]
-        let urls = try FileManager.default.contentsOfDirectory(
-            at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
-        var images: [ImageEntry] = []
-        var folders: [URL] = []
-        for discoveredURL in urls {
-            guard let values = try? discoveredURL.resourceValues(forKeys: keys), values.isSymbolicLink != true else {
-                continue
-            }
-            // Keep entries rooted in the granted path even when FileManager returns its resolved spelling.
-            let directory = values.isDirectory == true
-            let url = folder.appendingPathComponent(discoveredURL.lastPathComponent, isDirectory: directory)
-            if directory && values.isPackage != true {
-                folders.append(url)
-            } else if values.isRegularFile == true, let format = MediaFormat(url: url) {
-                images.append(
-                    ImageEntry(url: url, format: format, createdAt: values.creationDate, metadataPending: true))
-            }
-        }
-        folders.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        onListing((images, folders))
-        // Reading metadata takes most of the scan time, so read files in parallel.
-        // Each iteration writes only its own element, so the writes need no lock.
-        images.withUnsafeMutableBufferPointer { buffer in
-            nonisolated(unsafe) let entries = buffer
-            DispatchQueue.concurrentPerform(iterations: entries.count) { index in
-                guard !isCancelled(), entries[index].metadataPending else { return }
-                let listed = entries[index]
-                // Unreadable images keep their basic entry so one bad file does not block the folder.
-                entries[index] =
-                    (try? readEntry(listed.url))
-                    ?? ImageEntry(url: listed.url, format: listed.format, createdAt: listed.createdAt)
-            }
-        }
-        try checkCancellation()
-        return (images, folders)
-    }
-
     public static func details(at url: URL) throws -> ImageDetails {
-        let format = try validateStillImage(url)
+        let format = try MediaLoader.validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else {
-            throw ImageLoadError.unreadable
+            throw MediaLoadError.unreadable
         }
         let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
         let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
@@ -164,7 +63,7 @@ public enum ImageLoader {
         }
         let createdAt = (try? url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
         let capturedAt = captureDate(exif["DateTimeOriginal"] as? String, offset: exif["OffsetTimeOriginal"] as? String)
-        let entry = ImageEntry(
+        let entry = MediaEntry(
             url: url, format: format, capturedAt: capturedAt, createdAt: createdAt, rating: rating,
             pixelSize: CGSize(width: orientedWidth, height: orientedHeight))
         let dimensions = "\(orientedWidth) × \(orientedHeight)"
@@ -257,18 +156,18 @@ public enum ImageLoader {
     }
 
     public static func thumbnail(at url: URL) throws -> CGImage {
-        try decode(at: url, maximumPixelSize: ThumbnailLoader.maximumPixelSize)
+        try decode(at: url, maximumPixelSize: LoadedThumbnail.maximumPixelSize)
     }
 
     private static func decode(at url: URL, maximumPixelSize: Int?) throws -> CGImage {
-        _ = try validateStillImage(url)
+        _ = try MediaLoader.validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
             let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
             let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
             width > 0, height > 0
-        else { throw ImageLoadError.unreadable }
-        guard width <= maximumPixelCount / height else { throw ImageLoadError.tooLarge }
+        else { throw MediaLoadError.unreadable }
+        guard width <= maximumPixelCount / height else { throw MediaLoadError.tooLarge }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -277,7 +176,7 @@ public enum ImageLoader {
             kCGImageSourceShouldAllowFloat: false,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            throw ImageLoadError.unreadable
+            throw MediaLoadError.unreadable
         }
         return image
     }
@@ -289,43 +188,5 @@ public enum ImageLoader {
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
         formatter.dateFormat = offset == nil ? "yyyy:MM:dd HH:mm:ss" : "yyyy:MM:dd HH:mm:ssXXXXX"
         return formatter.date(from: text + (offset ?? ""))
-    }
-}
-
-extension URL {
-    /// Compares file locations when checking folder grants.
-    /// URL equality also compares the trailing slash, which only some directory URLs have,
-    /// so it can reject a grant for the correct folder.
-    public func hasSamePath(as other: URL) -> Bool {
-        standardizedFileURL.path == other.standardizedFileURL.path
-    }
-}
-
-// Each queued operation retains its grant until completion, even after another session opens.
-// URL scope methods are thread-safe; the immutable lease is shared with the serial worker.
-public final class FileAccess: @unchecked Sendable {
-    public let url: URL
-    public let parentAccess: FileAccess?
-    private let scoped: Bool
-
-    public init(url: URL) {
-        self.url = url
-        parentAccess = nil
-        scoped = url.startAccessingSecurityScopedResource()
-    }
-
-    /// A discovered child uses its parent's live grant, including while a background read finishes.
-    public init?(childFolder url: URL, of parent: FileAccess) {
-        guard url.deletingLastPathComponent().hasSamePath(as: parent.url),
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]),
-            values.isDirectory == true, values.isSymbolicLink == false, values.isPackage != true
-        else { return nil }
-        self.url = url
-        parentAccess = parent
-        scoped = false
-    }
-
-    deinit {
-        if scoped { url.stopAccessingSecurityScopedResource() }
     }
 }

@@ -121,9 +121,9 @@ func thumbnailCacheInvalidation() async throws {
     #expect(modified.image.width == 8 && modified.image.height == 12)
     #expect(await loader.cachedBytes == modified.image.bytesPerRow * modified.image.height)
     try FileManager.default.removeItem(at: url)
-    await #expect(throws: ImageLoadError.self) { try await loader.load(at: url, access: access) }
+    await #expect(throws: MediaLoadError.self) { try await loader.load(at: url, access: access) }
     try Data().write(to: url)
-    await #expect(throws: ImageLoadError.self) { try await loader.load(at: url, access: access) }
+    await #expect(throws: MediaLoadError.self) { try await loader.load(at: url, access: access) }
     #expect(await loader.cachedBytes == 0)
     try fixture(at: url)
     let recovered = try await loader.load(at: url, access: access)
@@ -499,8 +499,8 @@ func queuedMatchingCorruptThumbnailSharesFailure() async throws {
     _ = try await blockTask.value
     #expect(await starts.next() == corrupt)
     gate.release()
-    await #expect(throws: ImageLoadError.self) { try await corrupt1.value }
-    await #expect(throws: ImageLoadError.self) { try await corrupt2.value }
+    await #expect(throws: MediaLoadError.self) { try await corrupt1.value }
+    await #expect(throws: MediaLoadError.self) { try await corrupt2.value }
     #expect(gate.decodedURLs.filter { $0 == corrupt }.count == 1)
 }
 
@@ -705,7 +705,7 @@ func animationSatisfiesWaitingPoster() async throws {
             for await _ in waiting.stream {}
             return preview
         },
-        decode: { _ in throw ImageLoadError.unsupported })
+        decode: { _ in throw MediaLoadError.unsupported })
     let access = FileAccess(url: folder)
     async let animation = loader.load(at: movie, access: access, animateMovie: true)
     for await _ in started.stream {}

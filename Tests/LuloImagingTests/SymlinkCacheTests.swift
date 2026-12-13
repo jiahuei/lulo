@@ -7,8 +7,7 @@ import Testing
 @Test
 func symlinkTargetValidation() async throws {
     let manager = FileManager.default
-    let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    let folder = try temporaryTestFolder()
     defer { try? manager.removeItem(at: folder) }
     let target = folder.appendingPathComponent("target.png")
     let link = folder.appendingPathComponent("link.png")
@@ -39,8 +38,8 @@ func symlinkTargetValidation() async throws {
         case "recreate":
             try manager.removeItem(at: target)
             #expect(throws: (any Error).self) { try FileStamp(url: link) }
-            await #expect(throws: ImageLoadError.self) { try await store.load(at: link, generation: 1, access: access) }
-            await #expect(throws: ImageLoadError.self) { try await thumbnails.load(at: link, access: access) }
+            await #expect(throws: MediaLoadError.self) { try await store.load(at: link, generation: 1, access: access) }
+            await #expect(throws: MediaLoadError.self) { try await thumbnails.load(at: link, access: access) }
             try fixture(at: target, orientation: 6, rating: 5)
         default:
             try fixture(at: replacement, orientation: 6, rating: 5)

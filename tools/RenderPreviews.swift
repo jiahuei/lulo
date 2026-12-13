@@ -313,7 +313,7 @@ enum RenderPreviews {
         oneStar.performClick(nil)
         browse.performClick(nil)
         try makeFixture(at: first, rating: 1, orientation: 6, aperture: 7.1)
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { poster.image?.size.width == 800 && poster.image?.size.height == 1200 }
         guard poster.image !== original, caption.stringValue.contains("f/7.1") else {
             throw PreviewError.galleryFailed(line: #line)
@@ -458,6 +458,17 @@ enum RenderPreviews {
         canvas.mouseDown(with: event)
     }
 
+    private static func keyEvent(_ code: UInt16, in window: NSWindow) throws -> NSEvent {
+        let keys: [UInt16: String] = [36: "\r", 123: "\u{F702}", 124: "\u{F703}", 125: "\u{F701}", 126: "\u{F700}"]
+        guard let characters = keys[code],
+            let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+        else { throw PreviewError.navigationFailed }
+        return event
+    }
+
     /// Ensures Gallery defaults to Preview and its grid preserves ratings, selection, filters, and Trash restrictions.
     private static func verifyGallery(fixture: URL, output: URL) throws {
         let folder = try temporaryFolder()
@@ -484,15 +495,7 @@ enum RenderPreviews {
         defer { window.close() }
         window.setContentSize(NSSize(width: 1000, height: 680))
         func key(_ code: UInt16) throws {
-            let characters = code == 124 ? "\u{F703}" : "\r"
-            guard
-                let event = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, characters: characters,
-                    charactersIgnoringModifiers: characters,
-                    isARepeat: false, keyCode: code)
-            else { throw PreviewError.galleryFailed(line: #line) }
-            collection.keyDown(with: event)
+            collection.keyDown(with: try keyEvent(code, in: window))
         }
         /// Ensures loaded and reused cells announce their own rating, including zero and missing ratings.
         func thumbnailsReady() -> Bool {
@@ -534,10 +537,10 @@ enum RenderPreviews {
         }
         guard !gallery.isHidden, canvas.isHidden, collection.visibleItems().count < 81,
             collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)],
-            !viewer.canTrashCurrentImage, !trash.isEnabled, !display.isEnabled,
+            !viewer.canTrashCurrentMedia, !trash.isEnabled, !display.isEnabled,
             display.selectedIndex == 0, canvas.zoom.mode == .fit, canvas.zoom.scale == nil
         else { throw PreviewError.galleryFailed(line: #line) }
-        viewer.trashCurrentImage()
+        viewer.trashCurrentMedia()
         guard window.attachedSheet == nil else { throw PreviewError.galleryFailed(line: #line) }
         try waitUntil {
             descendants(gallery).compactMap { $0 as? GalleryThumbnailView }.contains { $0.failed }
@@ -566,7 +569,7 @@ enum RenderPreviews {
             throw PreviewError.galleryFailed(line: #line)
         }
         try key(36)
-        try waitUntil { gallery.isHidden && viewer.canTrashCurrentImage && window.title == "photo2.png" }
+        try waitUntil { gallery.isHidden && viewer.canTrashCurrentMedia && window.title == "photo2.png" }
         guard display.isEnabled, display.selectedIndex == 0, canvas.zoom.mode == .fit, canvas.zoom.scale == nil else {
             throw PreviewError.displayToggleFailed
         }
@@ -630,14 +633,14 @@ enum RenderPreviews {
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture, to: child.appendingPathComponent("inside.png"))
         jpeg.performClick(nil)
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { collection.visibleItems().contains { $0.imageView?.accessibilityLabel() == "Album, folder" } }
         // The corrupt JPEG still matches the format filter. Move left from it to the folder.
         try key(123)
         try key(36)
         try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 1 }
         guard collection.visibleItems().first?.textField?.stringValue == "Empty",
-            viewer.canOpenParentFolder, !viewer.canTrashCurrentImage
+            viewer.canOpenParentFolder, !viewer.canTrashCurrentMedia
         else { throw PreviewError.galleryFailed(line: #line) }
         viewer.showRows()
         try key(36)
@@ -669,7 +672,7 @@ enum RenderPreviews {
         viewer.open(empty)
         try waitUntil { window.title == "Empty" && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] }
         try FileManager.default.copyItem(at: fixture, to: empty.appendingPathComponent("cover.png"))
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
         guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
             throw PreviewError.galleryFailed(line: #line)
@@ -686,6 +689,15 @@ enum RenderPreviews {
         for layout in [GalleryLayout.preview, .rows] {
             if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
             try waitUntil { imagesStartNewRow() }
+            // Up and Down move between the only file and the folder above it in both layouts.
+            try key(126)
+            guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+            try key(125)
+            guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
         }
         // A selected folder shows a capped folder icon, centred in the Preview poster.
         viewer.showPreview()
@@ -702,7 +714,7 @@ enum RenderPreviews {
         try key(124)
         try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
         try key(36)
-        try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentImage }
+        try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentMedia }
         // In image view, Command-Up Arrow shows the image's folder in Gallery with the image selected.
         guard viewer.canOpenParentFolder,
             let previous = toolbarControl(window, "Previous") as? NSButton,
@@ -719,7 +731,7 @@ enum RenderPreviews {
         jpeg.performClick(nil)
         guard collection.numberOfItems(inSection: 0) == 1 else { throw PreviewError.galleryFailed(line: #line) }
         try Data().write(to: child.appendingPathComponent("added.jpg"))
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
         guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
             throw PreviewError.galleryFailed(line: #line)
@@ -741,7 +753,7 @@ enum RenderPreviews {
         }
         // Deleting the selected folder moves the selection to an image.
         try FileManager.default.removeItem(at: empty)
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { collection.numberOfItems(inSection: 0) == 2 }
         guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
             throw PreviewError.galleryFailed(line: #line)
@@ -786,7 +798,7 @@ enum RenderPreviews {
             try waitForSingleFile(in: window) { !view.isHidden }
             guard let player = view.player, let item = player.currentItem, item.status == .readyToPlay,
                 player.rate == 0,
-                canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentImage
+                canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
             guard let unrated = try filterCheckboxes(window)["Unrated / 0 Stars"] else {
                 throw PreviewError.missingFilterControls
@@ -797,8 +809,8 @@ enum RenderPreviews {
             player.play()
             try waitUntil { player.currentTime().seconds > 0 }
             let position = player.currentTime().seconds
-            viewer.nextImage()
-            viewer.previousImage()
+            viewer.nextItem()
+            viewer.previousItem()
             guard view.player?.currentItem === item, player.currentTime().seconds >= position else {
                 throw PreviewError.movieFailed(line: #line)
             }
@@ -815,7 +827,7 @@ enum RenderPreviews {
             guard let replacement = view.player, replacement.rate == 0 else {
                 throw PreviewError.movieFailed(line: #line)
             }
-            viewer.refreshImages()
+            viewer.refreshMedia()
             try waitUntil { !view.isHidden && view.player !== replacement }
             guard let refreshed = view.player, refreshed.rate == 0 else { throw PreviewError.movieFailed(line: #line) }
 
@@ -879,15 +891,15 @@ enum RenderPreviews {
         }
 
         func verifyRecovery() throws {
-            viewer.nextImage()
+            viewer.nextItem()
             try waitUntil { !canvas.isLoading && canvas.image != nil && window.title == photo.lastPathComponent }
-            guard view.player == nil, !canvas.isHidden, viewer.imageControlsEnabled, viewer.canTrashCurrentImage
+            guard view.player == nil, !canvas.isHidden, viewer.imageControlsEnabled, viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
-            viewer.nextImage()
+            viewer.nextItem()
             try waitUntil { !canvas.isLoading && canvas.message.headline == "Can’t play this movie." }
-            guard view.player == nil, !viewer.canTrashCurrentImage else { throw PreviewError.movieFailed(line: #line) }
-            viewer.nextImage()
-            viewer.nextImage()
+            guard view.player == nil, !viewer.canTrashCurrentMedia else { throw PreviewError.movieFailed(line: #line) }
+            viewer.nextItem()
+            viewer.nextItem()
             try waitUntil { canvas.image != nil && !canvas.isLoading }
             guard window.title == photo.lastPathComponent, view.isHidden, view.player == nil,
                 try Data(contentsOf: movie) == Data(contentsOf: source)
@@ -916,12 +928,9 @@ enum RenderPreviews {
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
             let view = descendants(root).compactMap({ $0 as? MovieView }).first,
-            let info = toolbarControl(window, "Metadata") as? CapsuleButton,
-            let right = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
-                isARepeat: false, keyCode: 124)
+            let info = toolbarControl(window, "Metadata") as? CapsuleButton
         else { throw PreviewError.movieFailed(line: #line) }
+        let right = try keyEvent(124, in: window)
 
         // Finish discovery in Rows so only the movie's ready callback can warm the full-resolution cache.
         viewer.open(folder)
@@ -991,7 +1000,7 @@ enum RenderPreviews {
             viewer.open(folder.appendingPathComponent(name))
             try waitForGallery { !view.isHidden && view.player?.currentItem?.status == .readyToPlay }
             guard let player = view.player, player.rate == 0, !viewer.imageControlsEnabled,
-                !viewer.canTrashCurrentImage, window.title == name
+                !viewer.canTrashCurrentMedia, window.title == name
             else { throw PreviewError.movieFailed(line: #line) }
             player.isMuted = true
             player.play()
@@ -1035,8 +1044,8 @@ enum RenderPreviews {
         try checkPortrait(at: 2)
         ascending.performClick(nil)
         browse.performClick(nil)
-        viewer.previousImage()
-        viewer.refreshImages()
+        viewer.previousItem()
+        viewer.refreshMedia()
         try checkPortrait(at: 0)
     }
 
@@ -1067,15 +1076,15 @@ enum RenderPreviews {
             settle()
         }
         func confirmTrash() throws {
-            viewer.trashCurrentImage()
+            viewer.trashCurrentMedia()
             try clickSheetButton("Move to Trash")
             try waitUntil { operation.pendingURL != nil }
-            guard !viewer.canTrashCurrentImage else { throw PreviewError.trashFailed }
+            guard !viewer.canTrashCurrentMedia else { throw PreviewError.trashFailed }
         }
-        guard !viewer.canTrashCurrentImage, !trash.isEnabled else { throw PreviewError.trashFailed }
+        guard !viewer.canTrashCurrentMedia, !trash.isEnabled else { throw PreviewError.trashFailed }
         viewer.open(first)
-        guard !viewer.canTrashCurrentImage else { throw PreviewError.trashFailed }
-        try waitForSingleFile(in: window) { viewer.canTrashCurrentImage }
+        guard !viewer.canTrashCurrentMedia else { throw PreviewError.trashFailed }
+        try waitForSingleFile(in: window) { viewer.canTrashCurrentMedia }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 2" }
@@ -1085,7 +1094,7 @@ enum RenderPreviews {
         guard let sheet = window.attachedSheet else { throw PreviewError.trashFailed }
         try capture(sheet, to: output.appendingPathComponent("trash-confirmation.png"))
         try clickSheetButton("Cancel")
-        guard operation.pendingURL == nil, viewer.canTrashCurrentImage,
+        guard operation.pendingURL == nil, viewer.canTrashCurrentMedia,
             FileManager.default.fileExists(atPath: first.path)
         else { throw PreviewError.trashFailed }
 
@@ -1098,7 +1107,7 @@ enum RenderPreviews {
         }
         try confirmTrash()
         try operation.succeed()
-        try waitUntil { window.title == "b.png" && viewer.canTrashCurrentImage }
+        try waitUntil { window.title == "b.png" && viewer.canTrashCurrentMedia }
         guard !FileManager.default.fileExists(atPath: first.path), FileManager.default.fileExists(atPath: second.path)
         else { throw PreviewError.trashFailed }
 
@@ -1107,7 +1116,7 @@ enum RenderPreviews {
         try waitForSingleFile(in: window) { !canvas.isLoading }
         guard operation.pendingURL == second, window.title == "new.png" else { throw PreviewError.trashFailed }
         try operation.succeed()
-        try waitUntil { viewer.canTrashCurrentImage }
+        try waitUntil { viewer.canTrashCurrentMedia }
         guard window.title == "new.png", FileManager.default.fileExists(atPath: replacement.path) else {
             throw PreviewError.trashFailed
         }
@@ -1116,7 +1125,7 @@ enum RenderPreviews {
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No files remaining" }
         }
-        guard !viewer.canTrashCurrentImage, !trash.isEnabled, canvas.image == nil else {
+        guard !viewer.canTrashCurrentMedia, !trash.isEnabled, canvas.image == nil else {
             throw PreviewError.trashFailed
         }
         print("Verified Trash confirmation, cancellation, failure, next selection, last image, and stale completion.")
@@ -1285,17 +1294,17 @@ enum RenderPreviews {
                 else { throw PreviewError.galleryFailed(line: #line) }
                 slider.doubleValue = before
                 slider.sendAction(slider.action, to: slider.target)
-                guard
-                    let arrow = NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                        windowNumber: window.windowNumber, context: nil, characters: "\u{F703}",
-                        charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124)
-                else { throw PreviewError.galleryFailed(line: #line) }
                 window.makeFirstResponder(slider)
-                slider.keyDown(with: arrow)
-                guard slider.doubleValue == before + (preview ? 6 : 10), collection.selectionIndexPaths == selected
-                else {
-                    throw PreviewError.galleryFailed(line: #line)
+                // Up and Right increase the size. Down and Left decrease it without moving the selection.
+                let larger = before + (preview ? 6 : 10)
+                let arrows: [(UInt16, Double)] = [
+                    (126, larger), (125, before), (124, larger), (123, before), (124, larger),
+                ]
+                for (code, expected) in arrows {
+                    slider.keyDown(with: try keyEvent(code, in: window))
+                    guard slider.doubleValue == expected,
+                        collection.selectionIndexPaths == selected
+                    else { throw PreviewError.galleryFailed(line: #line) }
                 }
                 viewer.smallerThumbnails()
                 viewer.largerThumbnails()
@@ -1496,7 +1505,7 @@ enum RenderPreviews {
             FileHandle.standardError.write(Data("Navigation test grant does not match the opened parent.\n".utf8))
             throw PreviewError.navigationFailed
         }
-        let discovered = try ImageLoader.discover(in: folder)
+        let discovered = try MediaLoader.discover(in: folder)
         guard discovered.count == 3, discovered.contains(where: { $0.url == urls[0] }) else {
             throw PreviewError.navigationFailed
         }
@@ -1505,12 +1514,7 @@ enum RenderPreviews {
             descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 3" }
         }
         func arrow(_ direction: Int) throws {
-            guard
-                let event = NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
-                    isARepeat: false, keyCode: direction > 0 ? 124 : 123)
-            else { throw PreviewError.navigationFailed }
+            let event = try keyEvent(direction > 0 ? 124 : 123, in: window)
             let retainedImage = canvas.image
             let retainedScale = canvas.zoom.scale
             canvas.keyDown(with: event)
@@ -1660,7 +1664,7 @@ enum RenderPreviews {
             let previous = canvas.image
             // A cached selection must also dismiss loading feedback left by the previous selection.
             canvas.showLoading(filename: "previous-request.png")
-            if forward { viewer.nextImage() } else { viewer.previousImage() }
+            if forward { viewer.nextItem() } else { viewer.previousItem() }
             guard canvas.isLoading, overlay.isHidden, canvas.image === previous else {
                 throw PreviewError.loadingOverlayFailed(line: #line)
             }
@@ -1939,7 +1943,7 @@ enum RenderPreviews {
             gate.state.paused && galleryReadsDetails(gallery) && labels() == ["c.png", "b.png", "a.png"]
         }
         // The refresh cancels the held scan, then fails to read the folder.
-        viewer.refreshImages()
+        viewer.refreshMedia()
         gate.release()
         func showsRetry() -> Bool {
             descendants(root).compactMap { $0 as? NSTextField }
@@ -1950,7 +1954,7 @@ enum RenderPreviews {
         guard labels() == ["c.png", "b.png", "a.png"], !galleryReadsDetails(gallery), gate.state.scans == 2 else {
             throw PreviewError.galleryFailed(line: #line)
         }
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitForGallery {
             !galleryReadsDetails(gallery)
                 && labels() == ["a.png, 3 of 5 stars", "c.png, 2 of 5 stars", "b.png, 1 of 5 stars"]
@@ -2235,7 +2239,7 @@ enum RenderPreviews {
         fiveStars.performClick(nil)
         guard canvas.image == nil, rating.isHidden else { throw PreviewError.refreshFailed(line: #line) }
         try makeFixture(at: first, rating: 5)
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { canvas.image != nil && !canvas.isLoading }
         guard fiveStars.state == .on, rating.stringValue == "★ 5" else {
             throw PreviewError.refreshFailed(line: #line)
@@ -2243,7 +2247,7 @@ enum RenderPreviews {
         clearFilters.performClick(nil)
         browse.performClick(nil)
         try makeFixture(at: first, rating: 1)
-        viewer.refreshImages()
+        viewer.refreshMedia()
         try waitUntil { !canvas.isLoading && rating.stringValue == "★ 1" }
         // Refresh must bypass the cache even when no file attributes changed.
         let previous = canvas.image
@@ -2272,7 +2276,7 @@ enum RenderPreviews {
         }
         guard rating.isHidden, refresh.isEnabled else { throw PreviewError.refreshFailed(line: #line) }
         let originalThumbnail = collection.item(at: IndexPath(item: 0, section: 0))?.imageView?.image
-        // ImageEntry has no dimensions; this replacement must reload even when the entry array compares equal.
+        // Refresh must replace cached thumbnail pixels when the file changes in place.
         try makeFixture(at: first, rating: 1, orientation: 6)
         refresh.performClick(nil)
         try waitUntil {
@@ -2303,11 +2307,11 @@ enum RenderPreviews {
                 let open = descendants(message).compactMap({ $0 as? NSButton }).first,
                 open.title == "Open File", open.isEnabled
             else { throw PreviewError.refreshFailed(line: #line) }
-            let openImage = gallery.openImage
+            let openMedia = gallery.openMedia
             var requestedOpen = false
-            gallery.openImage = { requestedOpen = true }
+            gallery.openMedia = { requestedOpen = true }
             open.performClick(nil)
-            gallery.openImage = openImage
+            gallery.openMedia = openMedia
             guard requestedOpen else { throw PreviewError.refreshFailed(line: #line) }
             try makeFixture(at: third, rating: 5)
             refresh.performClick(nil)
@@ -2532,8 +2536,8 @@ private final class ScanCheckpointGate: @unchecked Sendable {
 
     /// Reads a folder like the app, holding the scan at its third cancellation check until released.
     func contents(
-        of folder: URL, isCancelled: @Sendable () -> Bool, onListing: (ImageLoader.FolderContents) -> Void
-    ) throws -> ImageLoader.FolderContents {
+        of folder: URL, isCancelled: @Sendable () -> Bool, onListing: (MediaLoader.FolderContents) -> Void
+    ) throws -> MediaLoader.FolderContents {
         condition.lock()
         scans += 1
         let fails = scans == failingScan
@@ -2541,8 +2545,8 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.unlock()
         defer { finish() }
         if fails { throw CocoaError(.fileReadNoPermission) }
-        guard gated else { return try ImageLoader.contents(of: folder, isCancelled: isCancelled, onListing: onListing) }
-        return try ImageLoader.contents(
+        guard gated else { return try MediaLoader.contents(of: folder, isCancelled: isCancelled, onListing: onListing) }
+        return try MediaLoader.contents(
             of: folder,
             isCancelled: {
                 checkpoint()

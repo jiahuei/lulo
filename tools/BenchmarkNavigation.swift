@@ -3,13 +3,19 @@ import ImageIO
 import LuloCore
 import LuloImaging
 
+#if LEGACY_IMAGE_API
+    // Use the same workload when benchmarking revisions from before movie support.
+    private typealias MediaEntry = ImageEntry
+    private typealias MediaLoader = ImageLoader
+#endif
+
 /// Measures production session navigation and the supplied full-resolution photo without timing fixture setup.
 @main
 enum BenchmarkNavigation {
     static func main() async throws {
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let entries = (0..<2000).reversed().map {
-            ImageEntry(url: URL(fileURLWithPath: "/benchmark/photo\($0).jpg"), format: .jpeg)
+            MediaEntry(url: URL(fileURLWithPath: "/benchmark/photo\($0).jpg"), format: .jpeg)
         }
         var session = ViewingSession()
         session.open(entries[entries.count / 2])
@@ -67,13 +73,13 @@ enum BenchmarkNavigation {
         #endif
         try measure("folder_metadata_1000_entries", count: 3) {
             #if BASELINE
-                guard try ImageLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
+                guard try MediaLoader.discover(in: folder).count == 1000 else { throw BenchmarkError.invalidSelection }
             #else
                 // Gallery can show tiles once the files are listed, before the metadata reads finish.
                 let start = ContinuousClock.now
-                let contents = try ImageLoader.contents(
+                let contents = try MediaLoader.contents(
                     of: folder, onListing: { _ in listings.append(milliseconds(start.duration(to: .now))) })
-                guard contents.images.count == 1000, !contents.images.contains(where: \.metadataPending) else {
+                guard contents.media.count == 1000, !contents.media.contains(where: \.metadataPending) else {
                     throw BenchmarkError.invalidSelection
                 }
             #endif
@@ -83,7 +89,7 @@ enum BenchmarkNavigation {
             try measure("folder_cancel_after_20_ms", count: 3) {
                 let deadline = ContinuousClock.now + .milliseconds(20)
                 do {
-                    _ = try ImageLoader.discover(in: folder, isCancelled: { ContinuousClock.now >= deadline })
+                    _ = try MediaLoader.discover(in: folder, isCancelled: { ContinuousClock.now >= deadline })
                     throw BenchmarkError.invalidSelection
                 } catch is CancellationError {}
             }

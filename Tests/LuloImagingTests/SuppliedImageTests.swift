@@ -33,7 +33,7 @@ private struct SuppliedImage: Sendable {
 private func suppliedImageRendering(_ fixture: SuppliedImage) throws {
     let url = try fixture.url
     let before = SHA256.hash(data: try Data(contentsOf: url))
-    #expect(try ImageLoader.validateFormat(url) == fixture.format)
+    #expect(try MediaLoader.validateFormat(url) == fixture.format)
     let details = try ImageLoader.details(at: url)
     #expect(details.entry.format == fixture.format)
     #expect(details.width == fixture.width)
@@ -63,7 +63,7 @@ private func suppliedImageDiscovery() throws {
     for fixture in SuppliedImage.all {
         try FileManager.default.copyItem(at: fixture.url, to: folder.appendingPathComponent(fixture.name))
     }
-    let entries = try ImageLoader.discover(in: folder)
+    let entries = try MediaLoader.discover(in: folder)
     #expect(Set(entries.map { $0.url.lastPathComponent }) == Set(SuppliedImage.all.map(\.name)))
     for fixture in SuppliedImage.all {
         let entry = try #require(entries.first { $0.url.lastPathComponent == fixture.name })
@@ -80,13 +80,13 @@ private func extendedFormatFailures(_ suffix: String) throws {
     let corrupt = folder.appendingPathComponent("corrupt.\(suffix)")
     try Data("invalid image".utf8).write(to: corrupt)
     for url in [corrupt, folder.appendingPathComponent("missing.\(suffix)")] {
-        #expect(throws: ImageLoadError.self) { try ImageLoader.decode(at: url) }
-        #expect(throws: ImageLoadError.self) { try ImageLoader.thumbnail(at: url) }
-        #expect(throws: ImageLoadError.self) { try ImageLoader.details(at: url) }
+        #expect(throws: MediaLoadError.self) { try ImageLoader.decode(at: url) }
+        #expect(throws: MediaLoadError.self) { try ImageLoader.thumbnail(at: url) }
+        #expect(throws: MediaLoadError.self) { try ImageLoader.details(at: url) }
     }
     let valid = folder.appendingPathComponent("valid.png")
     try fixture(at: valid)
-    let entries = try ImageLoader.discover(in: folder)
+    let entries = try MediaLoader.discover(in: folder)
     #expect(Set(entries.map(\.url)) == [corrupt, valid])
     #expect(try ImageLoader.decode(at: valid).width == 12)
     #expect(try ImageLoader.thumbnail(at: valid).width == 12)

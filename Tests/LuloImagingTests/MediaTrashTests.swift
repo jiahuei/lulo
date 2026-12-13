@@ -19,7 +19,7 @@ func trashSyntheticImage(_ grant: TrashGrant) async throws {
     let granted =
         grant == .image ? image : URL(fileURLWithPath: folder.path, isDirectory: grant == .folderWithSlash)
     let access = FileAccess(url: granted)
-    let destination = try #require(try await ImageTrash().move(at: image, access: access))
+    let destination = try #require(try await MediaTrash().move(at: image, access: access))
     defer { try? FileManager.default.removeItem(at: destination) }
     #expect(!FileManager.default.fileExists(atPath: image.path))
     #expect(try Data(contentsOf: destination) == bytes)
@@ -41,7 +41,7 @@ func trashRejectsInvalidTargets() async throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(at: link, withDestinationURL: image)
     let bytes = try Data(contentsOf: image)
-    let trash = ImageTrash()
+    let trash = MediaTrash()
     for url in [directory, link, missing] + movies {
         await #expect(throws: (any Error).self) {
             try await trash.move(at: url, access: FileAccess(url: folder))

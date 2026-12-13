@@ -15,7 +15,7 @@ private func movieFixture(_ name: String = "pattern.mov") throws -> URL {
 @Test
 func movieAssetRestrictions() throws {
     let remote = try #require(URL(string: "https://example.invalid/clip.mov"))
-    #expect(throws: ImageLoadError.self) { try MovieLoader.asset(at: remote) }
+    #expect(throws: MediaLoadError.self) { try MovieLoader.asset(at: remote) }
     let asset = try MovieLoader.asset(at: movieFixture())
     #expect(asset.referenceRestrictions == .forbidAll)
 }
@@ -31,11 +31,11 @@ func movieDiscoveryAndThumbnails() async throws {
     try fixture(at: folder.appendingPathComponent("photo.png"))
     let album = folder.appendingPathComponent("album.mov", isDirectory: true)
     try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
-    let (entries, folders) = try ImageLoader.contents(
+    let (entries, folders) = try MediaLoader.contents(
         of: folder,
         onListing: { listing in
-            #expect(listing.images.filter(\.metadataPending).map(\.format) == [.png])
-            #expect(listing.images.contains { $0.url == movie })
+            #expect(listing.media.filter(\.metadataPending).map(\.format) == [.png])
+            #expect(listing.media.contains { $0.url == movie })
         })
     #expect(!entries.contains { $0.metadataPending })
     #expect(folders == [album])
@@ -43,7 +43,7 @@ func movieDiscoveryAndThumbnails() async throws {
     let entry = try #require(entries.first { $0.url == movie })
     #expect(entry.rating == nil)
     #expect(entry.createdAt != nil)
-    #expect(throws: ImageLoadError.self) { try ImageLoader.decode(at: movie) }
+    #expect(throws: MediaLoadError.self) { try ImageLoader.decode(at: movie) }
 
     let loader = ThumbnailLoader()
     let access = FileAccess(url: folder)
@@ -66,8 +66,8 @@ func movieDiscoveryAndThumbnails() async throws {
 func suppliedMoviePreviews(_ name: String, format: MediaFormat) async throws {
     let url = try movieFixture(name)
     let original = try Data(contentsOf: url)
-    #expect(try ImageLoader.validateFormat(url) == format)
-    #expect(throws: ImageLoadError.self) { try ImageLoader.decode(at: url) }
+    #expect(try MediaLoader.validateFormat(url) == format)
+    #expect(throws: MediaLoadError.self) { try ImageLoader.decode(at: url) }
     let asset = try MovieLoader.asset(at: url)
     let playable = try await asset.load(.isPlayable)
     #expect(playable)
@@ -99,7 +99,7 @@ func movieThumbnailRecovery(_ name: String) async throws {
     let loader = ThumbnailLoader()
     let frame = try await loader.load(at: movie, access: access)
     try Data("damaged movie".utf8).write(to: movie)
-    #expect(try ImageLoader.discover(in: folder).first?.url == movie)
+    #expect(try MediaLoader.discover(in: folder).first?.url == movie)
     await #expect(throws: (any Error).self) { try await loader.load(at: movie, access: access) }
     #expect(await loader.cachedBytes == 0)
     try bytes.write(to: movie)
@@ -196,8 +196,10 @@ func cancelledMovieAnimationKeepsPoster() async throws {
     let finish = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 4 * 1024 * 1024,
-        decodeMovie: { url, still, kind in
-            guard kind == .animation else { return try await MovieLoader.thumbnail(at: url, still: nil, kind: kind) }
+        decodeMovie: { url, still, preview in
+            guard preview == .animation else {
+                return try await MovieLoader.thumbnail(at: url, still: nil, preview: preview)
+            }
             started.continuation.yield()
             for await _ in finish.stream { break }
             #expect(Task.isCancelled)

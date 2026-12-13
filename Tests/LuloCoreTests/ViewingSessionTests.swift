@@ -5,10 +5,10 @@ import Testing
 
 private func entry(
     _ name: String, rating: Int? = nil, captured: Double? = nil, created: Double? = nil, read: Bool = false
-) -> ImageEntry {
+) -> MediaEntry {
     let url = URL(fileURLWithPath: "/synthetic/\(name)")
     // Reading a file records its pixel dimensions, so `read` marks metadata that a listing keeps.
-    return ImageEntry(
+    return MediaEntry(
         url: url, format: MediaFormat(url: url)!,
         capturedAt: captured.map(Date.init(timeIntervalSince1970:)),
         createdAt: created.map(Date.init(timeIntervalSince1970:)), rating: rating,
@@ -28,13 +28,13 @@ func gallerySelection() {
     var session = ViewingSession(preferences: Preferences(ascending: false))
     session.open(first)
     session.replaceEntries([first, second, excluded])
-    session.filter = ImageFilter(ratings: [5], formats: [.png])
+    session.filter = MediaFilter(ratings: [5], formats: [.png])
     session.sidebarVisible = true
     let generation = session.generation
     session.select(second.url)
     #expect(session.selectedURL == second.url)
     #expect(names(session) == ["b.png", "a.png"])
-    #expect(session.filter == ImageFilter(ratings: [5], formats: [.png]))
+    #expect(session.filter == MediaFilter(ratings: [5], formats: [.png]))
     #expect(!session.preferences.ascending)
     #expect(session.sidebarVisible)
     #expect(session.generation == generation)
@@ -106,7 +106,7 @@ func filteringAndSelection() {
     session.replaceEntries([
         entry("a.jpg", rating: 5), entry("b.png", rating: 5), entry("c.png", rating: 3), entry("d.png"),
     ])
-    session.filter = ImageFilter(ratings: [5], formats: [.png])
+    session.filter = MediaFilter(ratings: [5], formats: [.png])
     session.reconcileSelection()
     #expect(names(session) == ["b.png"])
     #expect(session.selectedURL?.lastPathComponent == "b.png")
@@ -119,7 +119,7 @@ func filteringAndSelection() {
     #expect(session.selectedURL == nil)
     session.navigate(1)
     #expect(session.selectedURL == nil)
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     session.reconcileSelection()
     #expect(session.selectedURL?.lastPathComponent == "a.jpg")
 }
@@ -134,7 +134,7 @@ func multipleFilterSelections() {
     ]
     session.open(entries[1])
     session.replaceEntries(entries)
-    session.filter = ImageFilter(ratings: [4, 5], formats: [.jpeg, .png])
+    session.filter = MediaFilter(ratings: [4, 5], formats: [.jpeg, .png])
     session.reconcileSelection()
     #expect(names(session) == ["a.jpg", "b.jpeg", "c.png"])
     #expect(session.selectedURL == entries[1].url)
@@ -160,7 +160,7 @@ func multipleFilterSelections() {
     #expect(names(session) == entries.map { $0.url.lastPathComponent })
     session.filter.ratings = [4, 5]
     #expect(names(session) == ["a.jpg", "b.jpeg", "c.png", "d.heic"])
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     #expect(names(session) == entries.map { $0.url.lastPathComponent })
 }
 
@@ -170,13 +170,13 @@ func wrappingNavigation() {
     var session = ViewingSession(preferences: Preferences(sort: .name, ascending: false))
     session.open(entry("b.png", rating: 5))
     session.replaceEntries([entry("a.png", rating: 5), entry("b.png", rating: 5), entry("c.jpg", rating: 5)])
-    session.filter = ImageFilter(ratings: [5], formats: [.png])
+    session.filter = MediaFilter(ratings: [5], formats: [.png])
     session.sidebarVisible = true
     session.navigate(-1)
     #expect(session.selectedURL?.lastPathComponent == "a.png")
     session.navigate(1)
     #expect(session.selectedURL?.lastPathComponent == "b.png")
-    #expect(session.filter == ImageFilter(ratings: [5], formats: [.png]))
+    #expect(session.filter == MediaFilter(ratings: [5], formats: [.png]))
     #expect(session.sidebarVisible)
     #expect(!session.preferences.ascending)
     session.replaceEntries([entry("b.png", rating: 5)])
@@ -199,15 +199,15 @@ func preferencePersistenceAndSessionReset() throws {
     saved.save(to: defaults)
     var session = ViewingSession(preferences: Preferences(defaults: defaults))
     #expect(session.preferences == saved)
-    #expect(session.filter == ImageFilter())
+    #expect(session.filter == MediaFilter())
     #expect(!session.sidebarVisible)
-    session.filter = ImageFilter(ratings: [4, 5], formats: [.jpeg, .png])
+    session.filter = MediaFilter(ratings: [4, 5], formats: [.jpeg, .png])
     session.sidebarVisible = true
     let previousGeneration = session.generation
     session.open(entry("new.jpg"))
     #expect(session.generation != previousGeneration)
     #expect(session.preferences == saved)
-    #expect(session.filter == ImageFilter())
+    #expect(session.filter == MediaFilter())
     #expect(!session.sidebarVisible)
     #expect(session.selectedURL?.lastPathComponent == "new.jpg")
     defaults.set("invalid", forKey: "sortMethod")
@@ -241,7 +241,7 @@ func retainedOrderTracksEveryInput() {
     session.updateEntry(entry("b.jpg", rating: 4))
     #expect(session.visibleEntries.isEmpty)
     #expect(session.selectedURL == nil)
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     session.reconcileSelection()
     session.preferences.ascending = false
     #expect(names(session) == ["b.jpg", "a.jpg"])
@@ -269,7 +269,7 @@ func removalPreservesNavigation(_ ascending: Bool) {
     let excluded = entry("d.jpg", rating: 1)
     session.open(middle)
     session.replaceEntries([first, middle, last, excluded])
-    session.filter = ImageFilter(ratings: [4, 5], formats: [.jpeg, .png])
+    session.filter = MediaFilter(ratings: [4, 5], formats: [.jpeg, .png])
     session.sidebarVisible = true
     let generation = session.generation
     session.removeEntry(at: middle.url)
@@ -281,11 +281,11 @@ func removalPreservesNavigation(_ ascending: Bool) {
     #expect(session.selectedURL == nil)
     #expect(session.visibleEntries.isEmpty)
     #expect(session.entries == [excluded])
-    #expect(session.filter == ImageFilter(ratings: [4, 5], formats: [.jpeg, .png]))
+    #expect(session.filter == MediaFilter(ratings: [4, 5], formats: [.jpeg, .png]))
     #expect(session.preferences == Preferences(ascending: ascending))
     #expect(session.sidebarVisible)
     #expect(session.generation == generation)
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     session.reconcileSelection()
     #expect(session.selectedURL == excluded.url)
     session.removeEntry(at: excluded.url)
@@ -308,9 +308,9 @@ func removalRetainsAnotherSelection() {
     #expect(session.selectedURL == second.url)
 }
 
-private func pending(_ name: String, created: Double? = nil) -> ImageEntry {
+private func pending(_ name: String, created: Double? = nil) -> MediaEntry {
     let url = URL(fileURLWithPath: "/synthetic/\(name)")
-    return ImageEntry(
+    return MediaEntry(
         url: url, format: MediaFormat(url: url)!, createdAt: created.map(Date.init(timeIntervalSince1970:)),
         metadataPending: true)
 }
@@ -368,19 +368,19 @@ func pendingRatingMatchesNoRatingFilter() {
     var session = ViewingSession()
     // A directly opened image's rating is unknown until it is read.
     session.open(pending("a.png"))
-    session.filter = ImageFilter(ratings: [0])
+    session.filter = MediaFilter(ratings: [0])
     #expect(session.visibleEntries.isEmpty)
     session.updateEntry(entry("a.png", read: true))
     #expect(names(session) == ["a.png"])
     session.open(nil)
-    session.filter = ImageFilter(ratings: [0])
+    session.filter = MediaFilter(ratings: [0])
     session.showListing([pending("a.png"), pending("b.jpg")])
     #expect(session.visibleEntries.isEmpty)
     #expect(session.selectedURL == nil)
     session.replaceEntries([entry("a.png"), entry("b.jpg", rating: 4)])
     #expect(names(session) == ["a.png"])
     #expect(session.selectedURL?.lastPathComponent == "a.png")
-    session.filter = ImageFilter(formats: [.jpeg])
+    session.filter = MediaFilter(formats: [.jpeg])
     session.showListing([pending("a.png"), pending("b.jpg"), pending("c.jpg")])
     #expect(names(session) == ["b.jpg", "c.jpg"])
 }
@@ -427,7 +427,7 @@ func decodingEveryImageKeepsListingOrder() {
         entry("a.png", captured: 30, created: 1, read: true), entry("b.png", captured: 20, created: 2, read: true),
         entry("c.png", captured: 10, created: 3, read: true),
     ]
-    let cases: [(Preferences, [ImageEntry], listed: [String], final: [String])] = [
+    let cases: [(Preferences, [MediaEntry], listed: [String], final: [String])] = [
         (
             Preferences(sort: .rating, ascending: false), ratings, ["c.png", "b.png", "a.png"],
             ["a.png", "b.png", "c.png"]
@@ -439,7 +439,7 @@ func decodingEveryImageKeepsListingOrder() {
         session.open(nil)
         session.showListing(
             decoded.map {
-                ImageEntry(url: $0.url, format: $0.format, createdAt: $0.createdAt, metadataPending: true)
+                MediaEntry(url: $0.url, format: $0.format, createdAt: $0.createdAt, metadataPending: true)
             })
         // Open each image in the listed order. The last decode leaves no pending entry, but the scan is not done.
         for entry in decoded {
@@ -463,11 +463,11 @@ func listingReplacesPendingEntries() {
     session.open(entry("b.png"))
     session.showListing([pending("a.png", created: 10), pending("b.png", created: 5)])
     #expect(names(session) == ["b.png", "a.png"])
-    session.filter = ImageFilter(ratings: [0])
+    session.filter = MediaFilter(ratings: [0])
     #expect(session.visibleEntries.isEmpty)
 
     // A restarted scan lists a file that was replaced after the first listing.
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     session.showListing([pending("a.png", created: 30), pending("b.png", created: 5)])
     #expect(names(session) == ["b.png", "a.png"])
     session.showListing([pending("a.png", created: 1), pending("b.png", created: 5)])
@@ -486,7 +486,7 @@ func filterKeepsSelectionAutomatic() {
         #expect(session.selectedURL == files[2].url)
         // An explicit choice that the filter hides no longer counts once the filter picks another image.
         if choosesHidden { session.select(files[2].url) }
-        session.filter = ImageFilter(formats: [.png])
+        session.filter = MediaFilter(formats: [.png])
         session.reconcileSelection()
         #expect(session.selectedURL == files[1].url)
         if choosesImage { session.select(files[1].url) }
@@ -508,6 +508,6 @@ func listingDropsMetadataOfReplacedFiles() {
     // The replacement has a later creation date, so the rating read from the old file no longer applies.
     session.showListing([pending("a.png", created: 3), pending("b.png", created: 2)])
     #expect(names(session) == ["b.png", "a.png"])
-    session.filter = ImageFilter(ratings: [5])
+    session.filter = MediaFilter(ratings: [5])
     #expect(session.visibleEntries.isEmpty)
 }

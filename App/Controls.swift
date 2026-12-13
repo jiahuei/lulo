@@ -8,6 +8,15 @@ extension NSEvent {
         default: nil
         }
     }
+
+    /// Gallery rows advance downward in the collection view's coordinates.
+    var verticalArrowDelta: Int? {
+        switch keyCode {
+        case 125: 1
+        case 126: -1
+        default: nil
+        }
+    }
 }
 
 /// An icon or short-text button for toolbar capsules and segmented choices, using D9's inverted "on" state.

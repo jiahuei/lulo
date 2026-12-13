@@ -4,19 +4,19 @@ import Foundation
 
 public enum MovieLoader {
     public static func asset(at url: URL) throws -> AVURLAsset {
-        guard url.isFileURL else { throw ImageLoadError.unsupported }
+        guard url.isFileURL else { throw MediaLoadError.unsupported }
         // A QuickTime reference movie can point to files or servers outside the user's grant.
         return AVURLAsset(
             url: url, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
     }
 
-    static func thumbnail(at url: URL, still: LoadedThumbnail?, kind: ThumbnailLoader.Kind) async throws
-        -> LoadedThumbnail
-    {
+    enum Preview { case poster, animation }
+
+    static func thumbnail(at url: URL, still: LoadedThumbnail?, preview: Preview) async throws -> LoadedThumbnail {
         let asset = try asset(at: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        let limit = ThumbnailLoader.maximumPixelSize
+        let limit = LoadedThumbnail.maximumPixelSize
         generator.maximumSize = CGSize(width: limit, height: limit)
         let duration = (try? await asset.load(.duration)) ?? .invalid
         let (times, tolerance) = samples(for: duration)
@@ -34,7 +34,7 @@ public enum MovieLoader {
         } else {
             thumbnail = LoadedThumbnail(image: try await frame(at: .zero, tolerance: .zero))
         }
-        if kind == .animation {
+        if preview == .animation {
             var frames: [CGImage] = []
             for time in times.dropFirst() {
                 if let image = try? await frame(at: time, tolerance: tolerance) { frames.append(image) }

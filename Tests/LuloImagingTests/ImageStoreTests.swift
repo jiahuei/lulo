@@ -75,9 +75,9 @@ func imageStoreInvalidationAndRecovery() async throws {
     #expect(modified.image !== reopened.image)
     #expect(modified.details.entry.rating == 5)
     try FileManager.default.removeItem(at: url)
-    await #expect(throws: ImageLoadError.self) { try await store.load(at: url, generation: 2) }
+    await #expect(throws: MediaLoadError.self) { try await store.load(at: url, generation: 2) }
     try Data().write(to: url)
-    await #expect(throws: ImageLoadError.self) { try await store.load(at: url, generation: 2) }
+    await #expect(throws: MediaLoadError.self) { try await store.load(at: url, generation: 2) }
     try fixture(at: url, rating: 3)
     let recovered = try await store.load(at: url, generation: 2)
     #expect(recovered.details.entry.rating == 3)
@@ -109,9 +109,9 @@ func imageStoreCacheMissNotifications() async throws {
     try await load(first)
     try await load(first, generation: 2)
     try FileManager.default.removeItem(at: first)
-    await #expect(throws: ImageLoadError.self) { try await load(first, generation: 2) }
+    await #expect(throws: MediaLoadError.self) { try await load(first, generation: 2) }
     try Data().write(to: first)
-    await #expect(throws: ImageLoadError.self) { try await load(first, generation: 2) }
+    await #expect(throws: MediaLoadError.self) { try await load(first, generation: 2) }
     events.continuation.finish()
     var misses: [URL] = []
     for await url in events.stream { misses.append(url) }

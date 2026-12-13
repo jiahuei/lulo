@@ -5,16 +5,16 @@ import QuartzCore
 
 private struct GalleryEntry: Equatable {
     let url: URL
-    let image: ImageEntry?
+    let media: MediaEntry?
 
     init(folder: URL) {
         url = folder
-        image = nil
+        media = nil
     }
 
-    init(image: ImageEntry) {
-        url = image.url
-        self.image = image
+    init(media: MediaEntry) {
+        url = media.url
+        self.media = media
     }
 }
 
@@ -59,7 +59,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     var selectionChanged: ((URL) -> Void)?
     var openSelection: (() -> Void)?
     var clearFilters: (() -> Void)?
-    var openImage: (() -> Void)?
+    var openMedia: (() -> Void)?
 
     init(loader: ThumbnailLoader = ThumbnailLoader()) {
         self.loader = loader
@@ -207,12 +207,12 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func update(
-        images: [ImageEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
+        media: [MediaEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
         generation: Int,
         preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
         animateVideoThumbnails = preferences.animateVideoThumbnails
-        let entries = folders.map(GalleryEntry.init(folder:)) + images.map(GalleryEntry.init(image:))
+        let entries = folders.map(GalleryEntry.init(folder:)) + media.map(GalleryEntry.init(media:))
         self.folderAccess = folderAccess
         self.fileAccess = fileAccess
         let mode = preferences.galleryLayout
@@ -238,7 +238,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             self.generation = generation
             if changed {
                 collectionLayout.aspectRatios = entries.map { entry in
-                    guard let size = entry.image?.pixelSize, size.height > 0 else {
+                    guard let size = entry.media?.pixelSize, size.height > 0 else {
                         return movieAspectRatios[entry.url] ?? 1.5
                     }
                     return Double(size.width / size.height)
@@ -260,7 +260,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         heading.stringValue = folderAccess.url.lastPathComponent
         heading.maximumNumberOfLines = mode == .rows ? 1 : 3
         heading.lineBreakMode = mode == .rows ? .byTruncatingTail : .byWordWrapping
-        let fileCount = images.count == totalCount ? "\(totalCount) files" : "\(images.count) of \(totalCount) files"
+        let fileCount = media.count == totalCount ? "\(totalCount) files" : "\(media.count) of \(totalCount) files"
         let number =
             folders.isEmpty
             ? fileCount : "\(folders.count) \(folders.count == 1 ? "folder" : "folders"), " + fileCount
@@ -271,7 +271,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             count.stringValue = number + ", reading details…"
         } else {
             count.stringValue =
-                number + (images.count == totalCount ? "" : " shown") + ", sorted by "
+                number + (media.count == totalCount ? "" : " shown") + ", sorted by "
                 + preferences.sort.rawValue.lowercased()
         }
         count.textColor = preferences.blurredBackground ? Theme.textPrimary : Theme.textSecondary
@@ -281,7 +281,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
                 emptyState.show("Reading folder…", detail: "", actionTitle: nil, action: nil)
             } else if totalCount == 0 {
                 emptyState.show("No files remaining", detail: "", actionTitle: "Open File") {
-                    [weak self] in self?.openImage?()
+                    [weak self] in self?.openMedia?()
                 }
             } else {
                 emptyState.show(
@@ -294,10 +294,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         poster.isHidden = mode != .preview || entries.isEmpty
         heading.isHidden = entries.isEmpty
         count.isHidden = entries.isEmpty
-        // Reordering/filtering does not invalidate the selected image; refresh still does.
+        // Reordering/filtering does not invalidate the selected file; refresh still does.
         let selectedIndex = entries.firstIndex { $0.url == selectedURL }
         let selected = selectedIndex.map { entries[$0] }
-        let folderSelected = selected != nil && selected?.image == nil
+        let folderSelected = selected != nil && selected?.media == nil
         if self.selectedURL != selected?.url || refreshed {
             self.selectedURL = selected?.url
             fullPreview = false
@@ -310,7 +310,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
             exposure.stringValue = ""
         }
-        posterRating.setRating(selected?.image?.rating)
+        posterRating.setRating(selected?.media?.rating)
         let paths: Set<IndexPath> = selectedIndex.map { [IndexPath(item: $0, section: 0)] } ?? []
         let selectionChanged = collection.selectionIndexPaths != paths
         if selectionChanged { collection.selectionIndexPaths = paths }
@@ -465,7 +465,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         _ collectionView: NSCollectionView, willDisplay item: NSCollectionViewItem,
         forRepresentedObjectAt indexPath: IndexPath
     ) {
-        guard let url = entries[indexPath.item].image?.url else { return }
+        guard let url = entries[indexPath.item].media?.url else { return }
         guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { return }
         guard let item = item as? GalleryItem else { return }
         item.presentation = presentation
@@ -555,8 +555,8 @@ private final class GalleryCollectionView: NSCollectionView {
             openSelection?()
         } else if let delta = event.horizontalArrowDelta {
             navigate?(delta)
-        } else if event.keyCode == 125 || event.keyCode == 126 {
-            navigateVertically?(event.keyCode == 125 ? 1 : -1)
+        } else if let delta = event.verticalArrowDelta {
+            navigateVertically?(delta)
         } else {
             super.keyDown(with: event)
         }
@@ -582,7 +582,7 @@ private final class GalleryItem: NSCollectionViewItem {
         cancelThumbnail()
         url = entry.url
         self.presentation = presentation
-        preview.format = entry.image?.format
+        preview.format = entry.media?.format
         preview.filename = entry.url.lastPathComponent
         filename.stringValue = preview.filename
         showRating(of: entry)
@@ -590,8 +590,8 @@ private final class GalleryItem: NSCollectionViewItem {
         preview.selected = isSelected
     }
     func showRating(of entry: GalleryEntry) {
-        preview.rating = entry.image?.rating
-        let ratingDescription = entry.image?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
+        preview.rating = entry.media?.rating
+        let ratingDescription = entry.media?.rating.flatMap { (1...5).contains($0) ? ", \($0) of 5 stars" : nil } ?? ""
         preview.setAccessibilityLabel(preview.filename + (preview.isFolder ? ", folder" : ratingDescription))
     }
 

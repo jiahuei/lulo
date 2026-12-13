@@ -10,7 +10,7 @@ Built with native macOS controls, Lulo keeps your images front and center. No ed
 - **Browse with the arrow keys** after granting access to the containing folder.
 - **See the folder at a glance** with Gallery (Command-G). Double-click or press Return to open an image, movie or folder. Use Command–Up Arrow to go to the parent folder.
 - **Fit, zoom, and pan** with fit-to-window and 100% views, scroll zoom, and drag panning.
-- **Stay up to date** as images change or files are added or deleted. Refresh either view manually with Command-R.
+- **Stay up to date** as images and movies change or files are added or deleted. Refresh either view manually with Command-R.
 - **See embedded star ratings** in both Gallery and the image view.
 - **Inspect embedded metadata**, including camera settings, capture dates, and location when available.
 - **Sort** by name, capture time, star rating, or file type, and **filter** by rating and file type.

@@ -74,7 +74,7 @@ public struct FileStamp: Hashable, Sendable {
     let fileNumber: UInt64?
 
     static func validated(at url: URL) throws -> FileStamp {
-        do { return try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
+        do { return try FileStamp(url: url) } catch { throw MediaLoadError.unreadable }
     }
 
     init(url: URL) throws {
@@ -82,7 +82,7 @@ public struct FileStamp: Hashable, Sendable {
         // Cache pixels and monitor changes for the target while retaining the caller's original URL/grant.
         let attributes = try FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
         // An unresolved (for example dangling) link is not a readable target.
-        guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { throw ImageLoadError.unreadable }
+        guard attributes[.type] as? FileAttributeType != .typeSymbolicLink else { throw MediaLoadError.unreadable }
         modified = attributes[.modificationDate] as? Date
         size = (attributes[.size] as? NSNumber)?.uint64Value
         fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value

@@ -27,7 +27,7 @@ func extendedFormatFilteringAndNavigation(_ ascending: Bool) {
         ("image.jpg", .jpeg), ("image.heic", .heif), ("image.bmp", .bmp), ("clip.MOV", .mov), ("clip.mp4", .mp4),
     ]
     var session = ViewingSession(preferences: Preferences(sort: .fileType, ascending: ascending))
-    session.replaceEntries(files.map { ImageEntry(url: URL(fileURLWithPath: "/\($0.0)"), format: $0.1) })
+    session.replaceEntries(files.map { MediaEntry(url: URL(fileURLWithPath: "/\($0.0)"), format: $0.1) })
     let sorted: [MediaFormat] = [.bmp, .heif, .jpeg, .jpegXL, .mov, .mp4, .png, .webP]
     #expect(session.visibleEntries.map(\.format) == (ascending ? sorted : Array(sorted.reversed())))
     session.select(URL(fileURLWithPath: "/image.jxl"))
@@ -49,7 +49,7 @@ func extendedFormatFilteringAndNavigation(_ ascending: Bool) {
     session.filter.formats = [.heif]
     session.reconcileSelection()
     #expect(session.selectedURL?.pathExtension == "heic")
-    session.filter = ImageFilter()
+    session.filter = MediaFilter()
     session.reconcileSelection()
     #expect(session.visibleEntries.count == files.count)
 }
@@ -57,8 +57,8 @@ func extendedFormatFilteringAndNavigation(_ ascending: Bool) {
 /// Ensures Unrated keeps a directly opened movie selected before, during and after a mixed folder scan.
 @Test(arguments: [MediaFormat.mov, .mp4])
 func movieIsUnratedWhilePhotosAwaitMetadata(_ format: MediaFormat) {
-    let movie = ImageEntry(url: URL(fileURLWithPath: "/clip.\(format.rawValue)"), format: format, metadataPending: true)
-    let photo = ImageEntry(url: URL(fileURLWithPath: "/a.png"), format: .png, metadataPending: true)
+    let movie = MediaEntry(url: URL(fileURLWithPath: "/clip.\(format.rawValue)"), format: format, metadataPending: true)
+    let photo = MediaEntry(url: URL(fileURLWithPath: "/a.png"), format: .png, metadataPending: true)
     var session = ViewingSession()
     session.open(movie)
     session.filter.ratings = [0]
@@ -67,7 +67,7 @@ func movieIsUnratedWhilePhotosAwaitMetadata(_ format: MediaFormat) {
     #expect(session.selectedURL == movie.url)
     session.showListing([photo, movie])
     #expect(session.visibleEntries == [movie])
-    session.replaceEntries([ImageEntry(url: photo.url, format: .png), movie])
+    session.replaceEntries([MediaEntry(url: photo.url, format: .png), movie])
     #expect(session.visibleEntries.count == 2)
     #expect(session.selectedURL == movie.url)
 }
