@@ -621,7 +621,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 var contents = try discover(access.url, { operation.isCancelled }) { files in
                     guard showsListing else { return }
                     var images = files.images
-                    if let opened, omitsOpened(files) { images.append(opened) }
+                    // Enumeration skips hidden files and symbolic links. List a directly opened one like the others,
+                    // so the listing keeps its decoded details only if they describe the same file.
+                    if let opened, omitsOpened(files) {
+                        let createdAt = (try? opened.url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                        images.append(
+                            ImageEntry(
+                                url: opened.url, format: opened.format, createdAt: createdAt, metadataPending: true))
+                    }
                     let listing = (images: images, folders: files.folders)
                     _ = Task { @MainActor [weak self] in
                         try? await Task.sleep(until: listingDeadline, clock: .continuous)

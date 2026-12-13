@@ -409,6 +409,43 @@ func openingImageKeepsListingOrder() {
     #expect(session.selectedURL?.lastPathComponent == "b.png")
 }
 
+/// Ensures decoding every image before the scan finishes, including the last pending one, keeps the listed order
+/// until the scan's result arrives, and that the final order keeps the image the user reached.
+@Test
+func decodingEveryImageKeepsListingOrder() {
+    let url = { (name: String) in URL(fileURLWithPath: "/synthetic/\(name)") }
+    var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+    session.open(nil)
+    session.showListing([pending("a.png"), pending("b.png"), pending("c.png")])
+    for (name, rating) in [("c.png", 1), ("b.png", 3), ("a.png", 5)] {
+        session.select(url(name))
+        session.updateEntry(entry(name, rating: rating, read: true))
+        #expect(names(session) == ["c.png", "b.png", "a.png"])
+    }
+    session.navigate(1)
+    #expect(session.selectedURL == url("c.png"))
+    session.replaceEntries([entry("a.png", rating: 5), entry("b.png", rating: 3), entry("c.png", rating: 1)])
+    #expect(names(session) == ["a.png", "b.png", "c.png"])
+    #expect(session.selectedURL == url("c.png"))
+
+    session.preferences = Preferences(sort: .timeTaken)
+    session.open(nil)
+    session.showListing([pending("a.png", created: 1), pending("b.png", created: 2), pending("c.png", created: 3)])
+    for (name, captured, created) in [("a.png", 30.0, 1.0), ("b.png", 20, 2), ("c.png", 10, 3)] {
+        session.select(url(name))
+        session.updateEntry(entry(name, captured: captured, created: created, read: true))
+        #expect(names(session) == ["a.png", "b.png", "c.png"])
+    }
+    session.navigate(1)
+    #expect(session.selectedURL == url("a.png"))
+    session.replaceEntries([
+        entry("a.png", captured: 30, created: 1), entry("b.png", captured: 20, created: 2),
+        entry("c.png", captured: 10, created: 3),
+    ])
+    #expect(names(session) == ["c.png", "b.png", "a.png"])
+    #expect(session.selectedURL == url("a.png"))
+}
+
 /// Ensures a listing replaces entries whose metadata is still unknown, such as a directly opened image or an earlier listing.
 @Test
 func listingReplacesPendingEntries() {

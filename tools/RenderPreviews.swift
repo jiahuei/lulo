@@ -119,6 +119,7 @@ enum RenderPreviews {
         try verifyTilesBeforeMetadata()
         try verifyScrollAndOpenDuringScan()
         try verifyFailedRetryAfterListing()
+        try verifyOpenedHiddenFileDuringScan()
         try verifyRefreshAnimation(fixture: fixture)
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
@@ -1701,6 +1702,67 @@ enum RenderPreviews {
         }
         guard !gate.state.timedOut, gate.state.scans == 3 else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified a failed refresh after the listing stops reading details and a retry completes the scan.")
+    }
+
+    /// Ensures a directly opened symbolic link or hidden file, which the folder listing does not enumerate,
+    /// keeps its decoded rating and the selection while the scan is held after the listing.
+    private static func verifyOpenedHiddenFileDuringScan() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let saved = Preferences(defaults: .standard)
+        defer {
+            saved.save(to: .standard)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let target = folder.appendingPathComponent("aaa.png")
+        try makeFixture(at: target, rating: 5)
+        for name in ["bbb.png", "ccc.png", "ddd.png"] {
+            try makeFixture(at: folder.appendingPathComponent(name), rating: 1)
+        }
+        try FileManager.default.createSymbolicLink(
+            at: folder.appendingPathComponent("link.png"), withDestinationURL: target)
+        try makeFixture(at: folder.appendingPathComponent(".hidden.png"), rating: 5)
+        Preferences(sort: .name).save(to: .standard)
+        for name in ["link.png", ".hidden.png"] {
+            let gate = ScanCheckpointGate()
+            let viewer = ViewerController(
+                discoverContents: { try gate.contents(of: $0, isCancelled: $1, onListing: $2) },
+                automaticallyRefresh: false)
+            defer {
+                gate.release()
+                viewer.window?.close()
+            }
+            guard let window = viewer.window, let root = window.contentView,
+                let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
+                let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
+                let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
+            else { throw PreviewError.missingWindow }
+            window.setContentSize(NSSize(width: 1000, height: 680))
+            viewer.open(folder.appendingPathComponent(name))
+            // Decode the image before the listing appears, declining the folder request.
+            try waitForGallery {
+                if let panel = window.attachedSheet as? NSOpenPanel { panel.cancel(nil) }
+                return canvas.image != nil && !canvas.isLoading && window.attachedSheet == nil
+            }
+            guard viewer.useAuthorizedFolder(FileAccess(url: folder)) else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+            viewer.toggleGallery()
+            func selectedLabel() -> String? {
+                collection.selectionIndexPaths.first.flatMap { collection.item(at: $0) }?.imageView?
+                    .accessibilityLabel()
+            }
+            let rated = "\(name), 5 of 5 stars"
+            try waitForGallery {
+                gate.state.paused && galleryReadsDetails(gallery) && collection.numberOfItems(inSection: 0) == 5
+                    && selectedLabel() == rated
+            }
+            gate.release()
+            try waitForGallery { !galleryReadsDetails(gallery) }
+            settle()
+            guard !gate.state.timedOut, selectedLabel() == rated else { throw PreviewError.galleryFailed(line: #line) }
+        }
+        print("Verified a directly opened symbolic link and hidden file keep their rating and selection during a scan.")
     }
 
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
