@@ -691,13 +691,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     /// Loads the selected image. When a folder listing or a filter change hides an image only because its file
-    /// has not been read yet, `keepingUnreadImage` lets the running read finish: its completion records the rating,
-    /// then shows the image if it matches the filters or shows the filter message.
+    /// has not been read yet, `keepingUnreadImage` shows the empty state at once but lets the running read finish.
+    /// Its completion records the rating, then shows the image if it matches the filters.
     private func loadSelection(reloadingOpenedImage: Bool = false, keepingUnreadImage: Bool = false) {
         if keepingUnreadImage, !galleryVisible, session.selectedURL == nil, let load = activeLoad,
             load.request == request, session.entries.contains(where: { $0.url == load.url && $0.pixelSize == nil })
         {
-            updateStatus()
+            prefetchTask?.cancel()
+            showNoSelection()
             return
         }
         loadTask?.cancel()
@@ -708,23 +709,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             return
         }
         let currentRequest = request
-        metadataPanel.clear()
-        breadcrumb.rating.stringValue = ""
         guard let url = session.selectedURL ?? (reloadingOpenedImage ? openedURL : nil) else {
-            canvas.image = nil
-            window?.title = "Lulo"
-            if session.entries.isEmpty {
-                canvas.showMessage(
-                    "No images remaining", detail: "Open another image to continue.",
-                    actionTitle: "Open Image", action: { [weak self] in self?.openPanel() })
-            } else {
-                canvas.showMessage(
-                    "No images match the current filters.", detail: filterSummary.stringValue,
-                    actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
-            }
-            updateStatus()
+            showNoSelection()
             return
         }
+        metadataPanel.clear()
+        breadcrumb.rating.stringValue = ""
         canvas.beginLoading()
         window?.title = url.lastPathComponent
         let access = url == openedURL ? fileAccess : folderAccess
@@ -746,6 +736,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     self.loadSelection()
                     return
                 }
+                // A kept read may finish after the empty state replaced the title.
+                self.window?.title = url.lastPathComponent
                 self.canvas.image = loaded.image
                 self.canvas.setAccessibilityLabel(url.lastPathComponent)
                 self.showMetadata(loaded.details)
@@ -768,6 +760,24 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     actionTitle: "Open Another Image…", action: { [weak self] in self?.openPanel() })
                 self.updateStatus()
             }
+        }
+        updateStatus()
+    }
+
+    /// Clears the image and explains why nothing is selected: the folder is empty or the filters match nothing.
+    private func showNoSelection() {
+        metadataPanel.clear()
+        breadcrumb.rating.stringValue = ""
+        canvas.image = nil
+        window?.title = "Lulo"
+        if session.entries.isEmpty {
+            canvas.showMessage(
+                "No images remaining", detail: "Open another image to continue.",
+                actionTitle: "Open Image", action: { [weak self] in self?.openPanel() })
+        } else {
+            canvas.showMessage(
+                "No images match the current filters.", detail: filterSummary.stringValue,
+                actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
         }
         updateStatus()
     }

@@ -303,17 +303,8 @@ enum RenderPreviews {
         let originalCaption = caption.stringValue
         browse.performClick(nil)
         settle()
-        guard
-            let popover = NSApp.windows.first(where: {
-                $0 !== window && $0.isVisible
-                    && $0.contentView.map {
-                        descendants($0).compactMap { $0 as? NSButton }.contains { $0.title == "Descending" }
-                    } == true
-            }), let content = popover.contentView,
-            let descending = descendants(content).compactMap({ $0 as? NSButton }).first(where: {
-                $0.title == "Descending"
-            }),
-            let oneStar = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == "1 Star" })
+        guard let buttons = popoverButtons(besides: window), let descending = buttons["Descending"],
+            let oneStar = buttons["1 Star"]
         else { throw PreviewError.missingPopover }
         descending.performClick(nil)
         guard poster.image === original, caption.stringValue == originalCaption,
@@ -612,23 +603,8 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         browse.performClick(nil)
         settle()
-        guard
-            let popover = NSApp.windows.first(where: {
-                $0 !== window && $0.isVisible
-                    && $0.contentView.map {
-                        descendants($0).compactMap { $0 as? NSButton }.contains {
-                            $0.title == "5 Stars"
-                        }
-                    } == true
-            }),
-            let fiveStars = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "5 Stars" }),
-            let fourStars = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "4 Stars" }),
-            let jpeg = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "JPEG" }),
-            let png = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "PNG" })
+        guard let buttons = popoverButtons(besides: window), let fiveStars = buttons["5 Stars"],
+            let fourStars = buttons["4 Stars"], let jpeg = buttons["JPEG"], let png = buttons["PNG"]
         else { throw PreviewError.galleryFailed(line: #line) }
         fiveStars.performClick(nil)
         guard collection.numberOfItems(inSection: 0) == 1 else { throw PreviewError.galleryFailed(line: #line) }
@@ -1705,6 +1681,18 @@ enum RenderPreviews {
         print("Verified a failed refresh after the listing stops reading details and a retry completes the scan.")
     }
 
+    /// The open Sort & Filter popover's buttons by title. The popover is the window with its rating checkboxes.
+    private static func popoverButtons(besides window: NSWindow) -> [String: NSButton]? {
+        for candidate in NSApp.windows where candidate !== window && candidate.isVisible {
+            guard let content = candidate.contentView else { continue }
+            let buttons = descendants(content).compactMap { $0 as? NSButton }
+            if buttons.contains(where: { $0.title == "5 Stars" }) {
+                return Dictionary(buttons.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+            }
+        }
+        return nil
+    }
+
     /// Opens Sort & Filter once to find the checkboxes. They keep the controller as their target after it closes.
     private static func filterCheckboxes(_ window: NSWindow) throws -> [String: NSButton] {
         guard let browse = toolbarControl(window, "Browse") as? NSButton else {
@@ -1712,22 +1700,15 @@ enum RenderPreviews {
         }
         browse.performClick(nil)
         settle()
-        guard
-            let popover = NSApp.windows.first(where: {
-                $0.isVisible && NSStringFromClass(type(of: $0)).contains("Popover")
-            }), let content = popover.contentView
-        else { throw PreviewError.missingFilterControls }
-        let buttons = Dictionary(
-            descendants(content).compactMap { $0 as? NSButton }.map { ($0.title, $0) },
-            uniquingKeysWith: { first, _ in first })
+        guard let buttons = popoverButtons(besides: window) else { throw PreviewError.missingFilterControls }
         browse.performClick(nil)
         settle()
         return buttons
     }
 
-    /// Checks a filter box the way a click does, without waiting for the popover to open.
-    private static func check(_ button: NSButton) {
-        button.state = .on
+    /// Sets a filter checkbox the way a click does, without waiting for the popover to open.
+    private static func setFilter(_ button: NSButton, on: Bool = true) {
+        button.state = on ? .on : .off
         if let action = button.action { NSApp.sendAction(action, to: button.target, from: button) }
     }
 
@@ -1780,7 +1761,7 @@ enum RenderPreviews {
             gate.releaseListing()
             try waitForGallery { gate.state.paused }
             viewer.toggleGallery()
-            check(fiveStars)
+            setFilter(fiveStars)
             func selectedLabel() -> String? {
                 collection.selectionIndexPaths.first.flatMap { collection.item(at: $0) }?.imageView?
                     .accessibilityLabel()
@@ -1798,17 +1779,19 @@ enum RenderPreviews {
         print("Verified a directly opened symbolic link and hidden file keep their rating and selection during a scan.")
     }
 
-    /// Ensures a rating filter checked while a directly opened image is decoding lets the read finish, then shows
-    /// the image if its rating matches or the filter message if it does not, and that opening another file still
-    /// cancels the read.
+    /// Ensures filters checked while a directly opened image is decoding clear the previous image at once,
+    /// let the read finish so a matching rating shows the image, keep the filter message for a nonmatching rating,
+    /// and that opening another file still cancels the read.
     private static func verifyFilterDuringDirectLoad() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let five = folder.appendingPathComponent("five.png")
+        let one = folder.appendingPathComponent("one.png")
         let other = folder.appendingPathComponent("other.png")
         try makeFixture(at: five, rating: 5)
-        try makeFixture(at: other, rating: 1)
+        try makeFixture(at: one, rating: 1)
+        try makeFixture(at: other, rating: 3)
         let viewer = ViewerController(automaticallyRefresh: false)
         defer { viewer.window?.close() }
         guard let window = viewer.window, let root = window.contentView,
@@ -1822,30 +1805,39 @@ enum RenderPreviews {
             }
         }
         func shows(_ name: String) -> Bool { canvas.image != nil && !canvas.isLoading && window.title == name }
-        viewer.open(other)
-        try waitUntil { shows("other.png") }
-        let boxes = try filterCheckboxes(window)
-        guard let fiveStars = boxes["5 Stars"], let unrated = boxes["Unrated / 0 Stars"] else {
-            throw PreviewError.missingFilterControls
-        }
-        // The rating is unknown until the decode finishes, so the filter hides the image at first.
-        viewer.open(five)
-        check(fiveStars)
-        try waitUntil { shows("five.png") }
-        viewer.open(five)
-        check(unrated)
-        try waitUntil {
-            canvas.image == nil
+        func showsNoMatch() -> Bool {
+            canvas.image == nil && !canvas.isLoading && window.title == "Lulo"
                 && descendants(canvas).compactMap { $0 as? NSTextField }
                     .contains { $0.stringValue == "No images match the current filters." }
         }
+        viewer.open(other)
+        try waitUntil { shows("other.png") }
+        let boxes = try filterCheckboxes(window)
+        guard let fiveStars = boxes["5 Stars"], let jpeg = boxes["JPEG"] else {
+            throw PreviewError.missingFilterControls
+        }
+        // The filters apply before the decode finishes, so other.png must leave the canvas at once.
         viewer.open(five)
-        check(fiveStars)
+        setFilter(fiveStars)
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        setFilter(jpeg)
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        // Without JPEG, only the unknown rating hides five.png. Its read finishes and the rating matches.
+        setFilter(jpeg, on: false)
+        try waitUntil { shows("five.png") }
+        // A rating that the read reveals does not match keeps the filter message.
+        viewer.open(one)
+        setFilter(fiveStars)
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        for _ in 0..<5 { settle() }
+        guard showsNoMatch() else { throw PreviewError.galleryFailed(line: #line) }
+        viewer.open(five)
+        setFilter(fiveStars)
         viewer.open(other)
         try waitUntil { shows("other.png") }
         settle()
         guard shows("other.png") else { throw PreviewError.galleryFailed(line: #line) }
-        print("Verified a rating filter checked during a direct load lets the read decide whether the image shows.")
+        print("Verified filters during a direct load clear the old image and let the read decide whether it shows.")
     }
 
     /// Ensures the Refresh glyph advances while a manual scan is blocked, stays still for automatic work,
@@ -1970,15 +1962,8 @@ enum RenderPreviews {
         else { throw PreviewError.refreshFailed(line: #line) }
         browse.performClick(nil)
         settle()
-        guard
-            let popover = NSApp.windows.first(where: {
-                guard $0 !== window, $0.isVisible, let content = $0.contentView else { return false }
-                return descendants(content).compactMap { $0 as? NSButton }.contains { $0.title == "5 Stars" }
-            }),
-            let fiveStars = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "5 Stars" }),
-            let clearFilters = descendants(popover.contentView!).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "Clear Filters" })
+        guard let buttons = popoverButtons(besides: window), let fiveStars = buttons["5 Stars"],
+            let clearFilters = buttons["Clear Filters"]
         else { throw PreviewError.refreshFailed(line: #line) }
         fiveStars.performClick(nil)
         guard canvas.image == nil, rating.isHidden else { throw PreviewError.refreshFailed(line: #line) }
@@ -2313,8 +2298,13 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         listingHeld = true
+        wait { $0.listingReleased }
+    }
+
+    /// Waits under the lock until `released` holds, recording a timeout after 15 seconds.
+    private func wait(until released: (ScanCheckpointGate) -> Bool) {
         let deadline = Date().addingTimeInterval(15)
-        while !listingReleased {
+        while !released(self) {
             if !condition.wait(until: deadline) {
                 timedOut = true
                 break
@@ -2336,13 +2326,7 @@ private final class ScanCheckpointGate: @unchecked Sendable {
         // Metadata reads run in parallel, so hold every later check, not only the third.
         guard checks >= 3 else { return }
         paused = true
-        let deadline = Date().addingTimeInterval(15)
-        while !released {
-            if !condition.wait(until: deadline) {
-                timedOut = true
-                break
-            }
-        }
+        wait { $0.released }
     }
 
     func release() {
