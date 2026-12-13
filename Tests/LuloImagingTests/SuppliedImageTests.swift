@@ -12,26 +12,30 @@ private struct SuppliedImage: Sendable {
     let width: Int
     let height: Int
 
-    static let all = [
+    static let supported = [
         SuppliedImage(name: "DSCF2180-LR-16.bmp", format: .bmp, width: 156, height: 104),
         SuppliedImage(name: "DSCF2180-LR-24.bmp", format: .bmp, width: 156, height: 104),
+        SuppliedImage(name: "DSCF2180-LR-24-OS2.bmp", format: .bmp, width: 156, height: 104),
         SuppliedImage(name: "DSCF2180-LR-32.bmp", format: .bmp, width: 156, height: 104),
         SuppliedImage(name: "DSCF2180-LR.jxl", format: .jpegXL, width: 624, height: 416),
         SuppliedImage(name: "DSCF2180-LR.webp", format: .webP, width: 624, height: 416),
         SuppliedImage(name: "IMG_0308.heic", format: .heif, width: 1576, height: 2100),
     ]
 
-    var url: URL {
-        get throws {
-            try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
-        }
-    }
+    static let unsupported = [
+        (name: "DSCF2180-LR.gif", width: 312, height: 208),
+        (name: "DSCF2180-LR.avif", width: 624, height: 416),
+    ]
 }
 
-/// Ensures all supplied encodings render at full size and as bounded thumbnails without modifying their bytes.
-@Test(arguments: SuppliedImage.all)
+private func suppliedImageURL(_ name: String) throws -> URL {
+    try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
+}
+
+/// Ensures supported encodings render at full size and as bounded thumbnails without modifying their bytes.
+@Test(arguments: SuppliedImage.supported)
 private func suppliedImageRendering(_ fixture: SuppliedImage) throws {
-    let url = try fixture.url
+    let url = try suppliedImageURL(fixture.name)
     let before = SHA256.hash(data: try Data(contentsOf: url))
     #expect(try ImageLoader.validateFormat(url) == fixture.format)
     let details = try ImageLoader.details(at: url)
@@ -55,18 +59,34 @@ private func suppliedImageRendering(_ fixture: SuppliedImage) throws {
     #expect(SHA256.hash(data: try Data(contentsOf: url)) == before)
 }
 
-/// Ensures authorized-folder discovery includes every supplied file with the correct format and dimensions.
+/// Ensures Lulo reports valid GIF and AVIF files as unsupported even when Image I/O can decode them.
+@Test(arguments: SuppliedImage.unsupported)
+private func unsupportedSuppliedImage(name: String, width: Int, height: Int) throws {
+    let url = try suppliedImageURL(name)
+    let before = SHA256.hash(data: try Data(contentsOf: url))
+    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(image.width == width)
+    #expect(image.height == height)
+    #expect(throws: ImageLoadError.unsupported) { try ImageLoader.details(at: url) }
+    #expect(throws: ImageLoadError.unsupported) { try ImageLoader.decode(at: url) }
+    #expect(throws: ImageLoadError.unsupported) { try ImageLoader.thumbnail(at: url) }
+    #expect(SHA256.hash(data: try Data(contentsOf: url)) == before)
+}
+
+/// Ensures discovery skips unsupported images and records the format and dimensions of every supported image.
 @Test
 private func suppliedImageDiscovery() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
-    for fixture in SuppliedImage.all {
-        try FileManager.default.copyItem(at: fixture.url, to: folder.appendingPathComponent(fixture.name))
+    let supportedNames = SuppliedImage.supported.map(\.name)
+    for name in supportedNames + SuppliedImage.unsupported.map(\.name) {
+        try FileManager.default.copyItem(at: suppliedImageURL(name), to: folder.appendingPathComponent(name))
     }
     let entries = try ImageLoader.discover(in: folder)
-    #expect(Set(entries.map { $0.url.lastPathComponent }) == Set(SuppliedImage.all.map(\.name)))
-    for fixture in SuppliedImage.all {
+    #expect(Set(entries.map { $0.url.lastPathComponent }) == Set(supportedNames))
+    for fixture in SuppliedImage.supported {
         let entry = try #require(entries.first { $0.url.lastPathComponent == fixture.name })
         #expect(entry.format == fixture.format)
         #expect(entry.pixelSize == CGSize(width: fixture.width, height: fixture.height))
