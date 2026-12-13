@@ -26,6 +26,7 @@ public actor ThumbnailLoader {
     private let workerQueue = DispatchQueue(
         label: "lulo.thumbnail.decode", qos: .userInitiated, attributes: .concurrent)
     private let onWait: (@Sendable () -> Void)?
+    private let beforeDeliver: (@Sendable () -> Void)?
     private let decode: @Sendable (URL) throws -> LoadedThumbnail
 
     public init(byteLimit: Int = 3 * 1024 * 1024 * 1024, countLimit: Int = 50_000) {
@@ -40,6 +41,7 @@ public actor ThumbnailLoader {
         countLimit: Int = 50_000,
         maxConcurrentDecodes: Int = ThumbnailLoader.defaultMaxConcurrentDecodes,
         onWait: (@Sendable () -> Void)? = nil,
+        beforeDeliver: (@Sendable () -> Void)? = nil,
         decode: @escaping @Sendable (URL) throws -> LoadedThumbnail
     ) {
         let cache = DecodedImageCache<LoadedThumbnail>(byteLimit: byteLimit, countLimit: countLimit)
@@ -48,6 +50,7 @@ public actor ThumbnailLoader {
         self.countLimit = cache.countLimit
         self.maxConcurrentDecodes = max(1, maxConcurrentDecodes)
         self.onWait = onWait
+        self.beforeDeliver = beforeDeliver
         self.decode = decode
     }
 
@@ -91,6 +94,7 @@ public actor ThumbnailLoader {
             if case .success(let loaded) = result, self.generation == generation {
                 cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.image.bytesPerRow * loaded.image.height)
             }
+            beforeDeliver?()
             deliver(result, for: key)
             // Keep a finished decode for a revisit even if its original cell scrolled out of view.
             try Task.checkCancellation()

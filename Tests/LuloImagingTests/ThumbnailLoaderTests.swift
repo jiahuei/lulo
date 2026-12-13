@@ -35,12 +35,25 @@ private final class DecodeGate: @unchecked Sendable {
             return urls.count
         }
         startsContinuation.yield(url)
-        if shouldWait(index) { semaphore.wait() }
+        if shouldWait(index) { _ = semaphore.wait(timeout: .now() + .seconds(5)) }
         lock.withLock { active -= 1 }
     }
 
     func release(_ count: Int = 1) {
         for _ in 0..<count { semaphore.signal() }
+    }
+}
+
+private final class CancelBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+
+    func set(_ action: @escaping @Sendable () -> Void) {
+        lock.withLock { self.action = action }
+    }
+
+    func cancel() {
+        lock.withLock { action }?()
     }
 }
 
@@ -411,19 +424,18 @@ func staleGenerationDoesNotDiscardRefreshedCache() async throws {
     #expect(retained.image === refreshed.image)
 }
 
-/// Ensures matching requests queued behind full capacity share the completed result or failure without another slot.
+/// Ensures a matching request queued behind full capacity receives the completed image without another slot.
 @Test
-func queuedMatchingThumbnailSharesResult() async throws {
+func queuedMatchingThumbnailSharesSuccess() async throws {
     let folder = try thumbnailTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocker = folder.appendingPathComponent("blocker.png")
     let x = folder.appendingPathComponent("x.png")
     let y = folder.appendingPathComponent("y.png")
-    let corrupt = folder.appendingPathComponent("corrupt.png")
     for url in [blocker, x, y] { try fixture(at: url) }
-    try Data().write(to: corrupt)
 
     let gate = DecodeGate()
+    defer { gate.release(10) }
     let waitSignal = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 1024 * 1024, maxConcurrentDecodes: 1,
@@ -454,13 +466,43 @@ func queuedMatchingThumbnailSharesResult() async throws {
     let loadedPosterX = try await posterX.value
     #expect(loadedPosterX.image === loadedTileX.image)
     #expect(gate.decodedURLs.filter { $0 == x }.count == 1)
+    gate.release()
+    _ = try await tileY.value
+}
 
+/// Ensures queued requests for the same corrupt file share one decode failure instead of decoding twice.
+@Test
+func queuedMatchingCorruptThumbnailSharesFailure() async throws {
+    let folder = try thumbnailTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let blocker = folder.appendingPathComponent("blocker.png")
+    let corrupt = folder.appendingPathComponent("corrupt.png")
+    try fixture(at: blocker)
+    try Data().write(to: corrupt)
+
+    let gate = DecodeGate()
+    defer { gate.release(10) }
+    let waitSignal = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        byteLimit: 1024 * 1024, maxConcurrentDecodes: 1,
+        onWait: { waitSignal.continuation.yield() },
+        decode: { url in
+            gate.enter(url)
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let access = FileAccess(url: folder)
+    var starts = gate.starts.makeAsyncIterator()
+    var waitEvents = waitSignal.stream.makeAsyncIterator()
+
+    let blockTask = Task { try await loader.load(at: blocker, access: access) }
+    _ = await starts.next()
     let corrupt1 = Task { try await loader.load(at: corrupt, access: access) }
     _ = await waitEvents.next()
     let corrupt2 = Task { try await loader.load(at: corrupt, access: access) }
     _ = await waitEvents.next()
+
     gate.release()
-    _ = try await tileY.value
+    _ = try await blockTask.value
     #expect(await starts.next() == corrupt)
     gate.release()
     await #expect(throws: ImageLoadError.self) { try await corrupt1.value }
@@ -468,7 +510,7 @@ func queuedMatchingThumbnailSharesResult() async throws {
     #expect(gate.decodedURLs.filter { $0 == corrupt }.count == 1)
 }
 
-/// Ensures a joined caller cancelled concurrently with decode completion throws CancellationError.
+/// Ensures a joined caller cancelled right before shared delivery throws CancellationError while others succeed.
 @Test
 func cancelledJoinedThumbnailThrowsOnConcurrentCompletion() async throws {
     let folder = try thumbnailTestFolder()
@@ -476,10 +518,13 @@ func cancelledJoinedThumbnailThrowsOnConcurrentCompletion() async throws {
     let url = folder.appendingPathComponent("image.png")
     try fixture(at: url)
     let gate = DecodeGate()
+    defer { gate.release(10) }
+    let cancelBox = CancelBox()
     let waitSignal = AsyncStream<Void>.makeStream()
     let loader = ThumbnailLoader(
         byteLimit: 1024 * 1024, maxConcurrentDecodes: 2,
         onWait: { waitSignal.continuation.yield() },
+        beforeDeliver: { cancelBox.cancel() },
         decode: { url in
             gate.enter(url) { $0 == 1 }
             return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
@@ -493,7 +538,7 @@ func cancelledJoinedThumbnailThrowsOnConcurrentCompletion() async throws {
     let cancelled = Task { try await loader.load(at: url, access: access) }
     _ = await waitEvents.next()
     _ = await waitEvents.next()
-    cancelled.cancel()
+    cancelBox.set { cancelled.cancel() }
     gate.release()
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     let loadedFirst = try await first.value
