@@ -34,7 +34,11 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private let collectionLayout = GalleryCollectionLayout()
     private let loader: ThumbnailLoader
     private var entries: [GalleryEntry] = []
-    private var folderAccess: FileAccess?
+    private var folderAccess: FileAccess? {
+        didSet {
+            if oldValue?.url != folderAccess?.url { movieAspectRatios.removeAll() }
+        }
+    }
     private var fileAccess: FileAccess?
     private var generation = 0
     private var selectedURL: URL?
@@ -43,6 +47,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var targetSize = 200.0
     private var fullPreview = false
     private var animateVideoThumbnails = false
+    // Keep the last known shape across reloads, even while a filter hides the movie.
+    private var movieAspectRatios: [URL: Double] = [:]
     private var movieTiles: [URL: NSImageView] = [:]
     private var movieAnimations: [URL: Task<Void, Never>] = [:]
     /// The poster shows the system folder icon instead of an image preview.
@@ -222,7 +228,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             self.generation = generation
             if changed {
                 collectionLayout.aspectRatios = entries.map { entry in
-                    guard let size = entry.image?.pixelSize, size.height > 0 else { return 1.5 }
+                    guard let size = entry.image?.pixelSize, size.height > 0 else {
+                        return movieAspectRatios[entry.url] ?? 1.5
+                    }
                     return Double(size.width / size.height)
                 }
                 cancelVisibleThumbnails()
@@ -455,6 +463,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             else { return }
             // Use the transformed thumbnail so folder discovery needn't open every movie to size Rows.
             let ratio = Double(size.width / size.height)
+            self.movieAspectRatios[url] = ratio
             if self.collectionLayout.aspectRatios[indexPath.item] != ratio {
                 self.collectionLayout.aspectRatios[indexPath.item] = ratio
                 if self.presentation == .rows { self.collectionLayout.invalidateLayout() }

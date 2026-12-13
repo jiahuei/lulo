@@ -904,6 +904,7 @@ enum RenderPreviews {
             window.makeKeyAndOrderFront(nil)
             try waitUntil { movieTile()?.image !== hidden && movieTile()?.image != nil }
         }
+        try verifyMovieRowRetention(viewer, window: window, collection: collection)
         viewer.toggleGallery()
         try waitUntil { !view.isHidden }
 
@@ -922,6 +923,43 @@ enum RenderPreviews {
             try Data(contentsOf: movie) == Data(contentsOf: source)
         else { throw PreviewError.movieFailed(line: #line) }
         print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
+    }
+
+    /// Ensures Rows keeps a known portrait ratio when sorting, hiding and restoring the movie, and refreshing.
+    private static func verifyMovieRowRetention(
+        _ viewer: ViewerController, window: NSWindow, collection: NSCollectionView
+    ) throws {
+        guard let browse = toolbarControl(window, "Browse") as? NSButton else {
+            throw PreviewError.missingFilterControls
+        }
+        browse.performClick(nil)
+        settle()
+        let buttons = NSApp.windows.filter { $0 !== window && $0.isVisible }
+            .compactMap(\.contentView).flatMap(descendants).compactMap { $0 as? NSButton }
+        guard let descending = buttons.first(where: { $0.title == "Descending" }),
+            let ascending = buttons.first(where: { $0.title == "Ascending" }),
+            let png = buttons.first(where: { $0.title == "PNG" })
+        else { throw PreviewError.missingPopover }
+
+        // Inspect the layout synchronously, before a reloaded thumbnail can repair a 3:2 placeholder.
+        func checkPortrait(at index: Int, line: Int = #line) throws {
+            collection.layoutSubtreeIfNeeded()
+            let path = IndexPath(item: index, section: 0)
+            guard let frame = collection.layoutAttributesForItem(at: path)?.frame,
+                abs(frame.width / frame.height - 9.0 / 16.0) < 0.01
+            else { throw PreviewError.movieFailed(line: line) }
+        }
+        descending.performClick(nil)
+        try checkPortrait(at: 2)
+        png.performClick(nil)
+        guard collection.numberOfItems(inSection: 0) == 1 else { throw PreviewError.filterDidNotApply }
+        png.performClick(nil)
+        try checkPortrait(at: 2)
+        ascending.performClick(nil)
+        browse.performClick(nil)
+        viewer.previousImage()
+        viewer.refreshImages()
+        try checkPortrait(at: 0)
     }
 
     /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.

@@ -20,7 +20,7 @@ Movies use the same folder permission, discovery, refresh, sort and filter rules
 
 **View > Animate Video Thumbnails** is enabled by default and saved across launches. In both Gallery layouts, visible movie tiles cycle automatically through frames from 10%, 30%, 50%, 70% and 90% of the movie. The selected Preview poster shares its tile’s sequence. Each movie starts after a short staggered delay, then advances once a second with a 150 ms crossfade. Gallery uses still frames without audio or a player. Switching off the setting, enabling Reduce Motion or deactivating the window stops the animation. Hidden tiles stop unless their movie remains visible in the poster.
 
-The first frame also supplies the static thumbnail and Blurred Background. If the duration or first sample is unavailable, Lulo tries the beginning of the movie. Missing later samples are skipped. AVFoundation applies the track transform and limits each frame to 320 by 320 pixels. Rows uses the oriented thumbnail to size each movie tile once it loads. The thumbnail cache counts a movie as one entry and charges every retained frame against its byte budget.
+The first frame also supplies the static thumbnail and Blurred Background. If the duration or first sample is unavailable, Lulo tries the beginning of the movie. Missing later samples are skipped. AVFoundation applies the track transform and limits each frame to 320 by 320 pixels. Rows uses the oriented thumbnail to size each movie tile. While Gallery stays in the same folder, sorting, filtering and refreshing preserve known movie proportions until a new thumbnail supplies updated dimensions. The thumbnail cache counts a movie as one entry and charges every retained frame against its byte budget.
 
 ## Refreshing files
 
