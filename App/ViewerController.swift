@@ -51,7 +51,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var manualRefresh = false
     private var refreshingFolder = false
     private var refreshRequest = 0
-    typealias DiscoverContents = @Sendable (URL, @Sendable () -> Bool) throws -> ImageLoader.FolderContents
+    /// Whether a scan of the current folder has finished, so every entry has its metadata.
+    private var folderScanned = false
+    /// Whether Gallery shows a listing whose metadata a running scan is still reading.
+    private var readingDetails = false
+    typealias DiscoverContents = @Sendable (
+        URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (ImageLoader.FolderContents) -> Void
+    ) throws -> ImageLoader.FolderContents
     typealias MoveToTrash = @Sendable (URL, FileAccess) async throws -> Void
     private let moveToTrash: MoveToTrash
     private var trashInProgress = false
@@ -68,6 +74,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var folderPanel: NSOpenPanel?
     private let imageStore: ImageStore
     private var loadTask: Task<Void, Never>?
+    /// The image that the current load request is reading, until it finishes.
+    private var activeLoad: (url: URL, request: Int)?
     private var prefetchTask: Task<Void, Never>?
     private var navigationDirection = 1
     private var request = 0
@@ -80,7 +88,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     init(
         imageStore: ImageStore = ImageStore(),
-        discoverContents: @escaping DiscoverContents = { try ImageLoader.contents(of: $0, isCancelled: $1) },
+        discoverContents: @escaping DiscoverContents = {
+            try ImageLoader.contents(of: $0, isCancelled: $1, onListing: $2)
+        },
         moveToTrash: @escaping MoveToTrash = { _ = try await ImageTrash().move(at: $0, access: $1) },
         automaticallyRefresh: Bool = true
     ) {
@@ -121,7 +131,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         sizeSlider.identifier = .init("ThumbnailSize")
         for (control, label, action) in [
             (display, "Viewing mode", #selector(viewingModeChanged)),
-            (sorting, "Sort images by", #selector(preferencesChanged)),
+            (sorting, "Sort files by", #selector(preferencesChanged)),
             (direction, "Sort direction", #selector(preferencesChanged)),
             (galleryLayout, "Gallery layout", #selector(layoutChanged)),
         ] {
@@ -453,7 +463,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let isFolder = values?.isDirectory == true && values?.isPackage != true
         beginSession()
         let access = FileAccess(url: url)
-        session.open(isFolder ? nil : MediaFormat(url: url).map { ImageEntry(url: url, format: $0) })
+        // A still image matches no rating filter until its metadata has been read.
+        session.open(
+            isFolder ? nil : MediaFormat(url: url).map { ImageEntry(url: url, format: $0, metadataPending: true) })
         for button in ratingButtons + formatButtons { button.state = .off }
         info.state = .off
         info.setAccessibilityLabel("Show metadata")
@@ -531,6 +543,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             return false
         }
         folderAccess = access
+        folderScanned = false
+        readingDetails = false
         startMonitoring()
         discoverFolder()
         return true
@@ -560,11 +574,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         thumbnailGeneration += 1
         if !keepingMovie {
             // A single authorized image can become visible again after its embedded rating changes.
-            if folderAccess == nil, let entry = session.entries.first, !entry.format.isMovie {
-                loadSelection(reloadingOpenedImage: true)
-            } else {
-                loadSelection()
-            }
+            let singleImage = folderAccess == nil && session.entries.first?.format.isMovie == false
+            loadSelection(reloadingOpenedImage: singleImage)
         }
         discoverFolder()
     }
@@ -605,17 +616,45 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let opened = session.entries.first(where: { $0.url == openedURL })
         let openedAccess = fileAccess
         let discover = discoverContents
+        // Only the first scan of a folder shows its listing. A refresh keeps the current tiles until it finishes.
+        let showsListing = !folderScanned
+        // The delay counts from the start of the scan, so a scan that finishes within it appears once, complete.
+        let listingDeadline = ContinuousClock.now + .milliseconds(100)
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak self, weak operation] in
             guard let operation else { return }
+            // Keep directly opened hidden files/symlinks, but never resurrect a deleted image.
+            func omitsOpened(_ contents: ImageLoader.FolderContents) -> Bool {
+                guard !operation.isCancelled, let opened else { return false }
+                return !contents.images.contains { $0.url == opened.url }
+                    && FileManager.default.fileExists(atPath: opened.url.path)
+            }
             let result = Result {
-                var contents = try discover(access.url, { operation.isCancelled })
-                // Keep directly opened hidden files/symlinks, but never resurrect a deleted image.
-                if !operation.isCancelled, let opened,
-                    !contents.images.contains(where: { $0.url == opened.url }),
-                    FileManager.default.fileExists(atPath: opened.url.path)
-                {
-                    contents.images.append((try? ImageLoader.details(at: opened.url).entry) ?? opened)
+                var contents = try discover(access.url, { operation.isCancelled }) { files in
+                    guard showsListing else { return }
+                    var images = files.images
+                    // Enumeration skips hidden files and symbolic links. List a directly opened one like the others,
+                    // so the listing keeps its decoded details only if they describe the same file.
+                    if let opened, omitsOpened(files) {
+                        let createdAt = (try? opened.url.resourceValues(forKeys: [.creationDateKey]))?.creationDate
+                        images.append(
+                            ImageEntry(
+                                url: opened.url, format: opened.format, createdAt: createdAt, metadataPending: true))
+                    }
+                    let listing = (images: images, folders: files.folders)
+                    _ = Task { @MainActor [weak self] in
+                        try? await Task.sleep(until: listingDeadline, clock: .continuous)
+                        guard let self, self.session.generation == generation, !operation.isCancelled,
+                            !self.folderScanned
+                        else { return }
+                        self.show(listing, scanned: false)
+                    }
+                }
+                if let opened, omitsOpened(contents) {
+                    // A finished scan has no pending entries. An unreadable opened image counts as unrated.
+                    let unread = ImageEntry(url: opened.url, format: opened.format, createdAt: opened.createdAt)
+                    contents.images.append(
+                        (try? ImageLoader.details(at: opened.url).entry) ?? (opened.metadataPending ? unread : opened))
                 }
                 return contents
             }
@@ -626,25 +665,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     if self.refreshRequest == currentRefresh { self.refreshingFolder = false }
                     switch result {
                     case .success(let contents):
-                        // When filters hide every image, Gallery highlights the first folder without storing it.
-                        // Store it before the entries change.
-                        // Otherwise a new matching image takes the selection from that folder.
-                        if self.galleryVisible { self.selectedFolder = self.selectedGalleryFolder }
-                        self.folders = contents.folders
-                        if let folder = self.selectedFolder, !contents.folders.contains(folder) {
-                            self.selectedFolder = nil
-                        }
-                        let selected = self.session.selectedURL
-                        self.session.replaceEntries(contents.images)
-                        // Store the default folder selection.
-                        // Otherwise a later refresh that adds an image moves the selection to that image.
-                        if self.galleryVisible, self.selectedFolder == nil, self.session.selectedURL == nil {
-                            self.selectedFolder = contents.folders.first
-                        }
-                        if self.session.selectedURL != selected { self.loadSelection() }
-                        self.updateStatus()
-                        self.prefetchNeighbor()
+                        self.show(contents, scanned: true)
                     case .failure:
+                        // No scan is left to read the listed files' metadata.
+                        self.readingDetails = false
                         self.updateStatus()
                         self.status.stringValue = "Folder could not be read. Refresh to try again."
                     }
@@ -654,7 +678,39 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         worker.addOperation(operation)
     }
 
-    private func loadSelection(reloadingOpenedImage: Bool = false) {
+    /// Shows a finished scan, or the files listed by a scan that is still reading their metadata.
+    private func show(_ contents: ImageLoader.FolderContents, scanned: Bool) {
+        // When filters hide every image, Gallery highlights the first folder without storing it.
+        // Store it before a refresh changes the entries.
+        // Otherwise a new matching image takes the selection from that folder.
+        if galleryVisible, folderScanned { selectedFolder = selectedGalleryFolder }
+        folders = contents.folders
+        if let folder = selectedFolder, !contents.folders.contains(folder) { selectedFolder = nil }
+        let selected = session.selectedURL
+        if scanned { session.replaceEntries(contents.images) } else { session.showListing(contents.images) }
+        folderScanned = scanned
+        readingDetails = !scanned
+        // Store the default folder selection.
+        // Otherwise a later refresh that adds an image moves the selection to that image.
+        if scanned, galleryVisible, selectedFolder == nil, session.selectedURL == nil {
+            selectedFolder = contents.folders.first
+        }
+        // Loading a new selection also updates the status and Gallery.
+        if session.selectedURL != selected { loadSelection(keepingUnreadImage: true) } else { updateStatus() }
+        prefetchNeighbor()
+    }
+
+    /// Loads the selected image. When a folder listing or a filter change hides an image only because its file
+    /// has not been read yet, `keepingUnreadImage` shows the empty state at once but lets the running read finish.
+    /// Its completion records the rating, then shows the image if it matches the filters.
+    private func loadSelection(reloadingOpenedImage: Bool = false, keepingUnreadImage: Bool = false) {
+        if keepingUnreadImage, !galleryVisible, session.selectedURL == nil, let load = activeLoad,
+            load.request == request, session.entries.contains(where: { $0.url == load.url && $0.pixelSize == nil })
+        {
+            prefetchTask?.cancel()
+            showNoSelection()
+            return
+        }
         loadTask?.cancel()
         prefetchTask?.cancel()
         request += 1
@@ -667,32 +723,22 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             showMovie(false)
         }
         let currentRequest = request
-        metadataPanel.clear()
-        breadcrumb.rating.stringValue = ""
         guard let url = session.selectedURL ?? (reloadingOpenedImage ? openedURL : nil) else {
-            canvas.image = nil
-            window?.title = "Lulo"
-            if session.entries.isEmpty {
-                canvas.showMessage(
-                    "No files remaining", detail: "Open another file to continue.",
-                    actionTitle: "Open File", action: { [weak self] in self?.openPanel() })
-            } else {
-                canvas.showMessage(
-                    "No files match the current filters.", detail: filterSummary.stringValue,
-                    actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
-            }
-            updateStatus()
+            showNoSelection()
             return
         }
+        metadataPanel.clear()
+        breadcrumb.rating.stringValue = ""
         window?.title = url.lastPathComponent
         let access = url == openedURL ? fileAccess : folderAccess
-        if MediaFormat(url: url)?.isMovie == true, let access {
+        if MediaFormat.isMovie(url), let access {
             loadMovie(at: url, access: access)
             return
         }
         canvas.beginLoading()
         let generation = cacheGeneration
         let store = imageStore
+        activeLoad = (url, currentRequest)
         loadTask = Task { [weak self] in
             do {
                 let loaded = try await store.load(at: url, generation: generation, access: access) { [weak self] in
@@ -702,11 +748,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     }
                 }
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
+                self.activeLoad = nil
                 self.session.updateEntry(loaded.details.entry)
                 guard self.session.selectedURL == url else {
                     self.loadSelection()
                     return
                 }
+                // A kept read may finish after the empty state replaced the title.
+                self.window?.title = url.lastPathComponent
                 self.canvas.image = loaded.image
                 self.canvas.setAccessibilityLabel(url.lastPathComponent)
                 self.showMetadata(loaded.details)
@@ -717,6 +766,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 return
             } catch {
                 guard !Task.isCancelled, let self, self.request == currentRequest else { return }
+                self.activeLoad = nil
+                // Without a folder scan, nothing else will read the rating. Treat the image as unrated, as before.
+                if self.folderAccess == nil,
+                    let entry = self.session.entries.first(where: { $0.url == url && $0.metadataPending })
+                {
+                    self.session.updateEntry(ImageEntry(url: entry.url, format: entry.format))
+                }
+                // A filter may have hidden the image while its read was kept running.
+                guard self.session.selectedURL == url else {
+                    self.loadSelection()
+                    return
+                }
                 self.showOpenFailure("Can’t open this file.", detail: error.localizedDescription)
             }
         }
@@ -760,12 +821,34 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         updateStatus()
     }
 
+    /// Clears the image and explains why nothing is selected: the folder is empty or the filters match nothing.
+    private func showNoSelection() {
+        metadataPanel.clear()
+        breadcrumb.rating.stringValue = ""
+        canvas.image = nil
+        window?.title = "Lulo"
+        // The message shows the current filter summary, which the status update prepares.
+        updateStatus()
+        if session.entries.isEmpty {
+            canvas.showMessage(
+                "No files remaining", detail: "Open another file to continue.",
+                actionTitle: "Open File", action: { [weak self] in self?.openPanel() })
+        } else {
+            canvas.showMessage(
+                "No files match the current filters.", detail: filterSummary.stringValue,
+                actionTitle: "Clear Filters", action: { [weak self] in self?.clearFilters() })
+        }
+    }
+
+    /// The session's entry for an image. Preview checks use it to see when a hidden read has recorded the rating.
+    func recordedEntry(at url: URL) -> ImageEntry? { session.entries.first { $0.url == url } }
+
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
         guard !galleryVisible, canvas.image != nil, !canvas.isLoading, session.visibleEntries.count > 1 else { return }
         var neighbor = session
         neighbor.navigate(navigationDirection)
-        guard let url = neighbor.selectedURL, url != session.selectedURL, MediaFormat(url: url)?.isMovie != true else {
+        guard let url = neighbor.selectedURL, url != session.selectedURL, !MediaFormat.isMovie(url) else {
             return
         }
         let access = url == openedURL ? fileAccess : folderAccess
@@ -780,7 +863,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     var imageControlsEnabled: Bool {
-        !galleryVisible && session.selectedURL.flatMap(MediaFormat.init(url:))?.isMovie != true
+        !galleryVisible && !MediaFormat.isMovie(session.selectedURL)
     }
 
     private func updateStatus() {
@@ -837,7 +920,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 images: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 folderAccess: folderAccess,
                 fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
-                totalCount: session.entries.count, readingFolder: refreshingFolder,
+                totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
+                readingDetails: readingDetails,
                 filterSummary: filterSummary.stringValue)
         }
         updatePresentationControls()
@@ -913,9 +997,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 }))
         let previous = session.selectedURL
         session.reconcileSelection()
-        updateStatus()
+        // Loading the selection updates the status, including the filter summary.
         if session.selectedURL != previous || (session.selectedURL == nil && !session.entries.isEmpty) {
-            loadSelection()
+            loadSelection(keepingUnreadImage: true)
+        } else {
+            updateStatus()
         }
         prefetchNeighbor()
     }
@@ -972,6 +1058,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         automaticRefreshTask?.cancel()
         manualRefresh = false
         refreshingFolder = false
+        folderScanned = false
+        readingDetails = false
         refreshRequest += 1
         presentationKey = ""
         background.setImages(nil)
@@ -1040,6 +1128,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             request += 1
         } else {
             gallery.clear()
+            // Opening the default image makes it the user's choice, so later metadata must not replace it.
+            if let url = session.selectedURL { session.select(url) }
         }
         updateStatus()
         if visible {
@@ -1179,7 +1269,7 @@ extension ViewerController {
                 if blur { self.background.setImages(nil) }
             }
         }
-        if preview, MediaFormat(url: url)?.isMovie != true {
+        if preview, !MediaFormat.isMovie(url) {
             let store = imageStore
             let generation = cacheGeneration
             posterTask = Task { [weak self] in

@@ -17,40 +17,41 @@ struct DecodedImageCache<Value: Sendable> {
         cachedBytes = 0
     }
 
-    mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
-        let (cached, stamp) = try lookup(at: url)
-        if let cached { return cached }
-        let value = try autoreleasepool { try decode() }
-        insert(value, at: url, stamp: stamp, cost: byteCost(value))
-        return value
+    mutating func cachedValue(for url: URL, stamp: FileStamp) -> Value? {
+        guard let index = entries.firstIndex(where: { $0.url == url }) else { return nil }
+        let previous = entries.remove(at: index)
+        if previous.stamp == stamp {
+            entries.append(previous)
+            return previous.value
+        }
+        cachedBytes -= previous.cost
+        return nil
     }
 
-    mutating func lookup(at url: URL) throws -> (value: Value?, stamp: FileStamp) {
-        let stamp: FileStamp
-        do { stamp = try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
+    mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
+        // An animation that cannot fit must leave its cached poster available.
+        guard countLimit > 0, cost <= byteLimit else { return }
         if let index = entries.firstIndex(where: { $0.url == url }) {
-            let previous = entries.remove(at: index)
-            if previous.stamp == stamp {
-                entries.append(previous)
-                return (previous.value, stamp)
+            // Avoid letting a slower decode of an older file version evict a newer cached version.
+            if entries[index].stamp != stamp, (try? FileStamp(url: url)) != stamp {
+                return
             }
-            cachedBytes -= previous.cost
+            cachedBytes -= entries.remove(at: index).cost
         }
-        return (nil, stamp)
+        // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
+        while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
+            cachedBytes -= entries.removeFirst().cost
+        }
+        entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
+        cachedBytes += cost
     }
 
-    mutating func insert(_ value: Value, at url: URL, stamp: FileStamp, cost: Int) {
-        // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
-        if countLimit > 0 && cost <= byteLimit {
-            if let index = entries.firstIndex(where: { $0.url == url }) {
-                cachedBytes -= entries.remove(at: index).cost
-            }
-            while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
-                cachedBytes -= entries.removeFirst().cost
-            }
-            entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
-            cachedBytes += cost
-        }
+    mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
+        let stamp = try FileStamp.validated(at: url)
+        if let cached = cachedValue(for: url, stamp: stamp) { return cached }
+        let value = try autoreleasepool { try decode() }
+        store(value, for: url, stamp: stamp, byteCost: byteCost(value))
+        return value
     }
 
     private struct Entry {
@@ -61,7 +62,7 @@ struct DecodedImageCache<Value: Sendable> {
     }
 }
 
-public struct FileStamp: Equatable, Sendable {
+public struct FileStamp: Hashable, Sendable {
     /// Read a fresh version away from the main actor, keeping the grant for the duration of the read.
     public static func read(at url: URL, access: FileAccess) async -> Self? {
         defer { withExtendedLifetime(access) {} }
@@ -71,6 +72,10 @@ public struct FileStamp: Equatable, Sendable {
     let modified: Date?
     let size: UInt64?
     let fileNumber: UInt64?
+
+    static func validated(at url: URL) throws -> FileStamp {
+        do { return try FileStamp(url: url) } catch { throw ImageLoadError.unreadable }
+    }
 
     init(url: URL) throws {
         // URL resource values may be cached on the URL itself; stat afresh on each revisit.

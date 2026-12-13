@@ -32,7 +32,11 @@ func movieDiscoveryAndThumbnails() async throws {
     try fixture(at: folder.appendingPathComponent("photo.png"))
     let album = folder.appendingPathComponent("album.mov", isDirectory: true)
     try FileManager.default.createDirectory(at: album, withIntermediateDirectories: false)
-    let (entries, folders) = try ImageLoader.contents(of: folder)
+    let (entries, folders) = try ImageLoader.contents(of: folder) { listing in
+        #expect(listing.images.filter(\.metadataPending).map(\.format) == [.png])
+        #expect(listing.images.contains { $0.url == movie })
+    }
+    #expect(!entries.contains(where: \.metadataPending))
     #expect(folders == [album])
     #expect(Set(entries.map(\.format)) == [.mov, .png])
     let entry = try #require(entries.first { $0.url == movie })
@@ -118,6 +122,12 @@ func movieAnimationCache() async throws {
     #expect(refreshed.frames.count == 1 && refreshed.image !== still.image)
     #expect(await loader.cachedBytes == refreshed.image.bytesPerRow * refreshed.image.height)
 
+    // A late request from before the refresh cannot borrow or replace the current poster.
+    let stale = try await loader.load(at: url, access: access, generation: 0)
+    let current = try await loader.load(at: url, access: access, generation: 1)
+    #expect(stale.image !== refreshed.image)
+    #expect(current.image === refreshed.image)
+
     let small = ThumbnailLoader(byteLimit: cost - 1)
     let poster = try await small.load(at: url, access: access)
     let uncached = try await small.load(at: url, access: access, animateMovie: true)
@@ -155,4 +165,30 @@ func cancelledMovieAnimationKeepsPoster() async throws {
     #expect(retained.image === poster.image)
     #expect(retained.frames.count == 1)
     #expect(await loader.cachedBytes == poster.byteCost)
+}
+
+/// Ensures an uncached photo can finish during movie extraction, even with a single photo worker.
+@Test
+func photoLoadsWhileMovieIsSuspended() async throws {
+    let movie = try movieFixture()
+    let photo = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+    try fixture(at: photo)
+    defer { try? FileManager.default.removeItem(at: photo) }
+    let started = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 1,
+        decodeMovie: { _, _, _ in
+            started.continuation.yield()
+            try await Task.sleep(for: .seconds(5))
+            Issue.record("The photo waited for the movie to finish")
+            throw CancellationError()
+        },
+        decode: { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) })
+    let request = Task { try await loader.load(at: movie, access: FileAccess(url: movie)) }
+    defer { request.cancel() }
+    for await _ in started.stream { break }
+    let thumbnail = try await loader.load(at: photo, access: FileAccess(url: photo))
+    #expect(thumbnail.image.width == 12)
+    request.cancel()
+    await #expect(throws: CancellationError.self) { try await request.value }
 }

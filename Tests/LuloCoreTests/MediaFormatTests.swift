@@ -13,7 +13,9 @@ func recognizedMediaExtensions(_ suffix: String) throws {
     let format = try #require(expected[suffix])
     #expect(format.isMovie == (suffix == "mov"))
     for spelling in [suffix, suffix.uppercased()] {
-        #expect(MediaFormat(url: URL(fileURLWithPath: "/image.\(spelling)")) == format)
+        let url = URL(fileURLWithPath: "/image.\(spelling)")
+        #expect(MediaFormat(url: url) == format)
+        #expect(MediaFormat.isMovie(url) == format.isMovie)
     }
 }
 
@@ -46,4 +48,22 @@ func extendedFormatFilteringAndNavigation(_ ascending: Bool) {
     session.filter = ImageFilter()
     session.reconcileSelection()
     #expect(session.visibleEntries.count == files.count)
+}
+
+/// Ensures Unrated keeps a directly opened movie selected before, during and after a mixed folder scan.
+@Test
+func movieIsUnratedWhilePhotosAwaitMetadata() {
+    let movie = ImageEntry(url: URL(fileURLWithPath: "/clip.MOV"), format: .mov, metadataPending: true)
+    let photo = ImageEntry(url: URL(fileURLWithPath: "/a.png"), format: .png, metadataPending: true)
+    var session = ViewingSession()
+    session.open(movie)
+    session.filter.ratings = [0]
+    session.reconcileSelection()
+    #expect(!movie.metadataPending)
+    #expect(session.selectedURL == movie.url)
+    session.showListing([photo, movie])
+    #expect(session.visibleEntries == [movie])
+    session.replaceEntries([ImageEntry(url: photo.url, format: .png), movie])
+    #expect(session.visibleEntries.count == 2)
+    #expect(session.selectedURL == movie.url)
 }

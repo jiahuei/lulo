@@ -69,6 +69,37 @@ func discoveryReadsMetadataInParallel() async throws {
     }
 }
 
+/// Ensures a scan lists every file as pending before it reads any metadata, and returns no pending entries.
+@Test
+func discoveryListsFilesBeforeMetadata() async throws {
+    try await withPhotos(3) { folder in
+        try FileManager.default.createDirectory(
+            at: folder.appendingPathComponent("Album", isDirectory: true), withIntermediateDirectories: false)
+        let log = ReadLog()
+        var listings: [ImageLoader.FolderContents] = []
+        let contents = try ImageLoader.contents(
+            of: folder, isCancelled: { false },
+            onListing: {
+                #expect(log.total == 0)
+                listings.append($0)
+            },
+            readEntry: { url in
+                log.begin()
+                defer { log.end() }
+                guard url.lastPathComponent != "photo1.jpg" else { throw ImageLoadError.unreadable }
+                return ImageEntry(url: url, format: .jpeg, rating: 5)
+            })
+        let listing = try #require(listings.first)
+        #expect(listings.count == 1)
+        #expect(listing.images.allSatisfy { $0.metadataPending })
+        #expect(listing.images.map(\.url) == contents.images.map(\.url))
+        #expect(listing.folders.map(\.lastPathComponent) == ["Album"])
+        #expect(contents.folders == listing.folders)
+        #expect(log.total == 3)
+        #expect(!contents.images.contains { $0.metadataPending })
+    }
+}
+
 private func withPhotos(_ count: Int, _ work: (URL) async throws -> Void) async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
