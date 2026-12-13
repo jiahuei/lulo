@@ -28,10 +28,12 @@ public struct ImageEntry: Equatable, Sendable {
     public let createdAt: Date?
     public let rating: Int?
     public let pixelSize: CGSize?
+    /// The file is listed, but its capture date, rating and dimensions have not been read yet.
+    public let metadataPending: Bool
 
     public init(
         url: URL, format: ImageFormat, capturedAt: Date? = nil, createdAt: Date? = nil,
-        rating: Int? = nil, pixelSize: CGSize? = nil
+        rating: Int? = nil, pixelSize: CGSize? = nil, metadataPending: Bool = false
     ) {
         self.url = url
         self.format = format
@@ -39,6 +41,7 @@ public struct ImageEntry: Equatable, Sendable {
         self.createdAt = createdAt
         self.rating = rating
         self.pixelSize = pixelSize
+        self.metadataPending = metadataPending
     }
 }
 
@@ -118,6 +121,12 @@ public struct ViewingSession: Sendable {
     public private(set) var entries: [ImageEntry] = []
     public private(set) var selectedURL: URL?
     public private(set) var generation = 0
+    /// Whether the selection was made automatically while a folder listing waits for metadata.
+    /// Selecting, navigating or opening an image makes it the user's choice.
+    private var selectionIsAutomatic = false
+    /// Whether the entries come from a folder listing whose scan has not finished. Until it finishes, one rule
+    /// orders every entry, so decoding images one at a time, including the last pending one, cannot move them.
+    private var orderIsProvisional = false
 
     public init(preferences: Preferences = Preferences()) {
         self.preferences = preferences
@@ -128,7 +137,8 @@ public struct ViewingSession: Sendable {
 
     private mutating func rebuildVisibleEntries() {
         visibleEntries = entries.filter {
-            (filter.ratings.isEmpty || filter.ratings.contains($0.rating ?? 0))
+            // A pending rating is unknown, so it must not match the filter for unrated images.
+            (filter.ratings.isEmpty || (!$0.metadataPending && filter.ratings.contains($0.rating ?? 0)))
                 && (filter.formats.isEmpty || filter.formats.contains($0.format))
         }.sorted { left, right in
             let comparison: ComparisonResult
@@ -136,9 +146,12 @@ public struct ViewingSession: Sendable {
             case .name: comparison = .orderedSame
             case .fileType: comparison = left.format.rawValue.compare(right.format.rawValue)
             case .rating:
-                comparison = compareOptional(left.rating, right.rating)
+                comparison = orderIsProvisional ? .orderedSame : compareOptional(left.rating, right.rating)
             case .timeTaken:
-                comparison = compareOptional(left.capturedAt ?? left.createdAt, right.capturedAt ?? right.createdAt)
+                comparison =
+                    orderIsProvisional
+                    ? compareOptional(left.createdAt, right.createdAt)
+                    : compareOptional(left.capturedAt ?? left.createdAt, right.capturedAt ?? right.createdAt)
             }
             // A fixed missing-value group keeps the comparator transitive. Pairwise filename
             // fallback between dated and undated files can create cycles in the ordering.
@@ -158,6 +171,8 @@ public struct ViewingSession: Sendable {
         generation += 1
         entries = entry.map { [$0] } ?? []
         selectedURL = entry?.url
+        selectionIsAutomatic = false
+        orderIsProvisional = false
         filter = ImageFilter()
         visibleEntries = entries
         sidebarVisible = false
@@ -169,7 +184,29 @@ public struct ViewingSession: Sendable {
         replaceEntries([])
     }
 
+    /// Shows a folder's files before their metadata is read, keeping metadata that is already known.
+    public mutating func showListing(_ listing: [ImageEntry]) {
+        // Only an entry whose file was read has pixel dimensions. A directly opened image that is still decoding,
+        // a pending entry and an unreadable file have none, so the listing's details replace them.
+        let known = Dictionary(
+            entries.lazy.filter { $0.pixelSize != nil }.map { ($0.url, $0) }, uniquingKeysWith: { first, _ in first })
+        setEntries(
+            listing.map { listed in
+                // A different creation date means the file was replaced since it was read.
+                known[listed.url].flatMap { $0.createdAt == listed.createdAt ? $0 : nil } ?? listed
+            }, provisional: true)
+    }
+
+    /// Shows a finished scan, whose order is final.
     public mutating func replaceEntries(_ entries: [ImageEntry]) {
+        setEntries(entries, provisional: false)
+    }
+
+    private mutating func setEntries(_ entries: [ImageEntry], provisional: Bool) {
+        // Metadata can change the order. Select the new first image unless the user chose one.
+        if selectionIsAutomatic { selectedURL = nil }
+        selectionIsAutomatic = false
+        orderIsProvisional = provisional
         self.entries = entries
         rebuildVisibleEntries()
         reconcileSelection()
@@ -196,11 +233,15 @@ public struct ViewingSession: Sendable {
 
     public mutating func reconcileSelection() {
         let visible = visibleEntries
-        if !visible.contains(where: { $0.url == selectedURL }) { selectedURL = visible.first?.url }
+        guard !visible.contains(where: { $0.url == selectedURL }) else { return }
+        selectedURL = visible.first?.url
+        // While a listing waits for metadata, the first image is only provisional, so the final order replaces it.
+        if orderIsProvisional { selectionIsAutomatic = true }
     }
 
     public mutating func navigate(_ delta: Int) {
         let visible = visibleEntries
+        selectionIsAutomatic = false
         guard !visible.isEmpty else {
             selectedURL = nil
             return
@@ -211,13 +252,14 @@ public struct ViewingSession: Sendable {
 
     public mutating func select(_ url: URL) {
         guard visibleEntries.contains(where: { $0.url == url }) else { return }
+        selectionIsAutomatic = false
         selectedURL = url
     }
 
     private func isMissingSortValue(_ entry: ImageEntry) -> Bool {
         switch preferences.sort {
-        case .rating: return entry.rating == nil
-        case .timeTaken: return entry.capturedAt == nil && entry.createdAt == nil
+        case .rating: return orderIsProvisional || entry.rating == nil
+        case .timeTaken: return entry.createdAt == nil && (orderIsProvisional || entry.capturedAt == nil)
         default: return false
         }
     }
