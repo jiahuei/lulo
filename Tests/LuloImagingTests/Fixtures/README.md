@@ -6,18 +6,23 @@ The smaller variant is 837,172 bytes and retains the same shooting and GPS metad
 
 ## Additional image formats
 
-The repository owner supplied and requested all five `DSCF2180-LR` files and `IMG_0308.heic` for public regression tests on November 12, 2026, including their embedded metadata. These are unmodified copies of the supplied files and another specific exception to the general restriction on personal-photo fixtures.
+The repository owner supplied the Windows BMP, JPEG XL, WebP, and HEIC files for public regression tests on November 12, 2026, including their embedded metadata. On December 13, 2026, the owner requested the OS/2 BMP, GIF, and AVIF fixtures. The files are unmodified copies and specific exceptions to the restriction on personal-photo fixtures. The AVIF contains the same GPS data as the WebP.
 
-| File                 | Encoding        | Display dimensions |
-| -------------------- | --------------- | ------------------ |
-| `DSCF2180-LR-16.bmp` | 16-bit BMP      | 156 × 104          |
-| `DSCF2180-LR-24.bmp` | 24-bit BMP      | 156 × 104          |
-| `DSCF2180-LR-32.bmp` | 32-bit BMP      | 156 × 104          |
-| `DSCF2180-LR.jxl`    | JPEG XL         | 624 × 416          |
-| `DSCF2180-LR.webp`   | WebP            | 624 × 416          |
-| `IMG_0308.heic`      | HEIC with alpha | 1576 × 2100        |
+| File                     | Encoding           | Display dimensions |
+| ------------------------ | ------------------ | ------------------ |
+| `DSCF2180-LR-16.bmp`     | 16-bit Windows BMP | 156 × 104          |
+| `DSCF2180-LR-24.bmp`     | 24-bit Windows BMP | 156 × 104          |
+| `DSCF2180-LR-24-OS2.bmp` | 24-bit OS/2 BMP    | 156 × 104          |
+| `DSCF2180-LR-32.bmp`     | 32-bit Windows BMP | 156 × 104          |
+| `DSCF2180-LR.jxl`        | JPEG XL            | 624 × 416          |
+| `DSCF2180-LR.webp`       | WebP               | 624 × 416          |
+| `IMG_0308.heic`          | HEIC with alpha    | 1576 × 2100        |
+| `DSCF2180-LR.gif`        | GIF                | 312 × 208          |
+| `DSCF2180-LR.avif`       | AVIF               | 624 × 416          |
 
-Tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, folder discovery, and unchanged source bytes. The files retain their original metadata; tests do not print personal metadata. Rendering fidelity and Finder integration still require the interactive macOS checklist.
+For supported formats, tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, and folder discovery. For GIF and AVIF, tests check that Image I/O can read the images at the expected dimensions, while Lulo reports an unsupported format and skips them during folder discovery.
+
+Tests verify that source bytes remain unchanged and do not print personal metadata. Rendering fidelity and Finder integration still require the interactive macOS checklist.
 
 ## Supplied 4K movies
 
