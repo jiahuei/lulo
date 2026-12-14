@@ -801,6 +801,8 @@ enum RenderPreviews {
                 player.rate == 0,
                 canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
+            window.makeKeyAndOrderFront(nil)
+            try waitUntil { window.isKeyWindow }
             let start = player.currentTime()
             NSApp.sendEvent(try keyEvent(124, in: window))
             settle()
@@ -944,7 +946,7 @@ enum RenderPreviews {
         viewer.open(folder)
         try waitForGallery { viewer.recordedEntry(at: next)?.pixelSize != nil }
         viewer.toggleGallery()
-        try waitUntil { window.isKeyWindow && !view.isHidden }
+        try waitUntil { !view.isHidden }
         var prefetched = false
         let check = Task {
             while await store.cachedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
@@ -952,6 +954,8 @@ enum RenderPreviews {
         }
         defer { check.cancel() }
         try waitUntil { prefetched }
+        window.makeKeyAndOrderFront(nil)
+        try waitUntil { window.isKeyWindow }
         NSApp.sendEvent(try keyEvent(124, in: window))
         try waitUntil { window.title == next.lastPathComponent && !canvas.isLoading && canvas.image != nil }
         viewer.toggleSidebar()
