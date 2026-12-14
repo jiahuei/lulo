@@ -460,9 +460,10 @@ enum RenderPreviews {
 
     private static func keyEvent(_ code: UInt16, in window: NSWindow) throws -> NSEvent {
         let keys: [UInt16: String] = [36: "\r", 123: "\u{F702}", 124: "\u{F703}", 125: "\u{F701}", 126: "\u{F700}"]
+        let flags: NSEvent.ModifierFlags = (123...126).contains(code) ? [.numericPad, .function] : []
         guard let characters = keys[code],
             let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: characters,
                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
         else { throw PreviewError.navigationFailed }
@@ -769,7 +770,7 @@ enum RenderPreviews {
         )
     }
 
-    /// Ensures movies play in the viewer, stop when replaced and leave navigation usable after a failed load.
+    /// Ensures a lone movie keeps its position on arrow navigation, stops when replaced and recovers from failed loads.
     private static func verifyMoviePlayback(fixture: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -800,6 +801,12 @@ enum RenderPreviews {
                 player.rate == 0,
                 canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
+            let start = player.currentTime()
+            NSApp.sendEvent(try keyEvent(124, in: window))
+            settle()
+            guard view.player?.currentItem === item, player.currentTime() == start, player.rate == 0 else {
+                throw PreviewError.movieFailed(line: #line)
+            }
             guard let unrated = try filterCheckboxes(window)["Unrated / 0 Stars"] else {
                 throw PreviewError.missingFilterControls
             }
@@ -912,15 +919,17 @@ enum RenderPreviews {
         print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
     }
 
-    /// Ensures movie readiness prefetches the adjacent photo and arrow navigation restores the sidebar preference.
+    /// Ensures arrows navigate from a paused movie and a focused playback control, preserving prefetch and sidebar state.
     private static func verifyMovieNavigation(fixture: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let movie = folder.appendingPathComponent("a.mov")
-        let photo = folder.appendingPathComponent("b.png")
+        let next = folder.appendingPathComponent("b.png")
+        let previous = folder.appendingPathComponent("c.png")
         try FileManager.default.copyItem(
             at: URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov"), to: movie)
-        try FileManager.default.copyItem(at: fixture, to: photo)
+        try FileManager.default.copyItem(at: fixture, to: next)
+        try FileManager.default.copyItem(at: fixture, to: previous)
         Preferences(galleryLayout: .rows).save(to: .standard)
         let store = ImageStore()
         let viewer = ViewerController(imageStore: store, automaticallyRefresh: false)
@@ -930,13 +939,12 @@ enum RenderPreviews {
             let view = descendants(root).compactMap({ $0 as? MovieView }).first,
             let info = toolbarControl(window, "Metadata") as? CapsuleButton
         else { throw PreviewError.movieFailed(line: #line) }
-        let right = try keyEvent(124, in: window)
 
         // Finish discovery in Rows so only the movie's ready callback can warm the full-resolution cache.
         viewer.open(folder)
-        try waitForGallery { viewer.recordedEntry(at: photo)?.pixelSize != nil }
+        try waitForGallery { viewer.recordedEntry(at: next)?.pixelSize != nil }
         viewer.toggleGallery()
-        try waitUntil { !view.isHidden }
+        try waitUntil { window.isKeyWindow && !view.isHidden }
         var prefetched = false
         let check = Task {
             while await store.cachedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
@@ -944,21 +952,44 @@ enum RenderPreviews {
         }
         defer { check.cancel() }
         try waitUntil { prefetched }
-        view.keyDown(with: right)
-        try waitUntil { !canvas.isLoading && canvas.image != nil }
+        NSApp.sendEvent(try keyEvent(124, in: window))
+        try waitUntil { window.title == next.lastPathComponent && !canvas.isLoading && canvas.image != nil }
         viewer.toggleSidebar()
         guard let panel = descendants(root).compactMap({ $0 as? MetadataPanel }).first, !panel.isHidden,
             info.isEnabled, info.state == .on, info.toolTip == "Hide metadata",
             info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
-        canvas.keyDown(with: right)
+        NSApp.sendEvent(try keyEvent(123, in: window))
         try waitUntil { !view.isHidden }
-        guard canvas.isHidden, panel.isHidden, !info.isEnabled, info.state == .off,
+        guard let player = view.player, let overlay = view.contentOverlayView,
+            canvas.isHidden, panel.isHidden, !info.isEnabled, info.state == .off,
             info.toolTip == "Show metadata", info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
-        view.keyDown(with: right)
-        try waitUntil { !canvas.isLoading && canvas.image != nil }
-        guard view.isHidden, !canvas.isHidden, !panel.isHidden, info.isEnabled, info.state == .on,
+
+        // The same control should receive arrows outside the player but yield them inside it.
+        final class KeyReceiver: NSView {
+            override var acceptsFirstResponder: Bool { true }
+            var keyCode: UInt16?
+            override func keyDown(with event: NSEvent) { keyCode = event.keyCode }
+        }
+        let control = KeyReceiver()
+        root.addSubview(control)
+        window.makeFirstResponder(control)
+        NSApp.sendEvent(try keyEvent(124, in: window))
+        guard control.keyCode == 124 else { throw PreviewError.movieFailed(line: #line) }
+
+        control.keyCode = nil
+        control.removeFromSuperview()
+        overlay.addSubview(control)
+        player.play()
+        try waitUntil { player.currentTime().seconds > 0 }
+        guard window.makeFirstResponder(control), window.firstResponder === control else {
+            throw PreviewError.movieFailed(line: #line)
+        }
+        NSApp.sendEvent(try keyEvent(123, in: window))
+        try waitUntil { window.title == previous.lastPathComponent && !canvas.isLoading && canvas.image != nil }
+        guard control.keyCode == nil, player.currentItem == nil, view.isHidden, !canvas.isHidden,
+            !panel.isHidden, info.isEnabled, info.state == .on,
             info.toolTip == "Hide metadata", info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
         print("Verified movie-to-photo prefetch, arrow navigation and metadata controls.")

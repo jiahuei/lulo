@@ -9,6 +9,7 @@ final class MovieView: AVPlayerView {
     private var source: (url: URL, stamp: FileStamp?, access: FileAccess)?
     private var statusObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
+    private var arrowMonitor: Any?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -77,12 +78,29 @@ final class MovieView: AVPlayerView {
         source = nil
     }
 
-    override func keyDown(with event: NSEvent) {
-        // Keep folder navigation consistent with the image canvas. AVKit handles Space and scrubbing.
-        if let delta = event.horizontalArrowDelta {
-            navigate?(delta)
-        } else {
-            super.keyDown(with: event)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor) }
+        arrowMonitor = nil
+        guard newWindow != nil else { return }
+
+        // A focused AVKit control can step frames before keyDown reaches MovieView.
+        // Handle plain arrows before dispatch and leave other shortcuts to the player.
+        arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let delta = event.horizontalArrowDelta,
+                event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+                let self, let window = event.window, self.hasPlaybackFocus(in: window), let navigate = self.navigate
+            else { return event }
+            navigate(delta)
+            return nil
         }
+    }
+
+    private func hasPlaybackFocus(in window: NSWindow) -> Bool {
+        guard window === self.window, window.isKeyWindow, window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor
+        else { return false }
+        // AppKit makes the window first responder if the player declines focus.
+        let focus = window.firstResponder
+        return focus === self || focus === window || (focus as? NSView)?.isDescendant(of: self) == true
     }
 }
