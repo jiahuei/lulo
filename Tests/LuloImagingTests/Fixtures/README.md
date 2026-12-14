@@ -20,7 +20,7 @@ The repository owner supplied the Windows BMP, JPEG XL, WebP, and HEIC files for
 | `DSCF2180-LR.gif`        | GIF                | 312 × 208          |
 | `DSCF2180-LR.avif`       | AVIF               | 624 × 416          |
 
-For supported formats, tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, and folder discovery. For GIF and AVIF, tests check that Image I/O can read the images at the expected dimensions, while Lulo reports an unsupported format and skips them during folder discovery.
+For supported formats, tests cover format recognition, full-resolution decoding, thumbnail bounds and aspect ratio, color-space availability, HEIC alpha, and folder discovery. Lulo [rejects GIF and AVIF by extension](../../../docs/PRODUCT.md#opening-and-navigation). Tests verify the same unsupported-format error for the supplied files and missing files with uppercase extensions. Folder discovery must skip both supplied files.
 
 Tests verify that source bytes remain unchanged and do not print personal metadata. Rendering fidelity and Finder integration still require the interactive macOS checklist.
 
