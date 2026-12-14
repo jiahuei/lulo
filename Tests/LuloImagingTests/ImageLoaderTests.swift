@@ -6,12 +6,6 @@ import UniformTypeIdentifiers
 
 @testable import LuloImaging
 
-private func withFolder(_ work: (URL) throws -> Void) throws {
-    let folder = try temporaryTestFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    try work(folder)
-}
-
 func fixture(
     at url: URL, type: UTType = .png, orientation: Int = 1, dpi: Int = 72, rating: Int? = nil,
     captured: String? = "2026:01:02 03:04:05", offset: String? = nil
@@ -120,8 +114,7 @@ func thumbnailRendering(_ orientation: Int) throws {
 /// Ensures large-photo thumbnails stay within the gallery pixel budget without reducing viewer detail.
 @Test
 func thumbnailPixelBudget() throws {
-    let url = try #require(
-        Bundle.module.url(forResource: "DSCF2143-LR-light", withExtension: "jpg", subdirectory: "Fixtures"))
+    let url = try fixtureURL("DSCF2143-LR-light.jpg")
     let image = try ImageLoader.thumbnail(at: url)
     #expect(max(image.width, image.height) == 320)
     #expect(image.width > 0 && image.height > 0)
@@ -130,17 +123,25 @@ func thumbnailPixelBudget() throws {
     #expect(full.width == 4085 && full.height == 6128)
 }
 
-/// Ensures thumbnail failures remain recoverable and do not prevent decoding the next image.
-@Test
-func thumbnailFailures() throws {
+/// Ensures damaged files remain discoverable and failed reads do not prevent loading the next image.
+@Test(arguments: ["jpg", "jpeg", "png", "heic", "heif", "bmp", "jxl", "webp"])
+func unreadableImagesAreRecoverable(_ suffix: String) throws {
     try withFolder { folder in
-        let corrupt = folder.appendingPathComponent("corrupt.jpg")
-        try Data().write(to: corrupt)
-        for name in ["corrupt.jpg", "missing.png", "unsupported.raw"] {
-            #expect(throws: MediaLoadError.self) { try ImageLoader.thumbnail(at: folder.appendingPathComponent(name)) }
+        let empty = folder.appendingPathComponent("empty.\(suffix)")
+        let corrupt = folder.appendingPathComponent("corrupt.\(suffix)")
+        try Data().write(to: empty)
+        try Data("invalid image".utf8).write(to: corrupt)
+        for url in [empty, corrupt, folder.appendingPathComponent("missing.\(suffix)")] {
+            #expect(throws: MediaLoadError.unreadable) { try ImageLoader.details(at: url) }
+            #expect(throws: MediaLoadError.unreadable) { try ImageLoader.decode(at: url) }
+            #expect(throws: MediaLoadError.unreadable) { try ImageLoader.thumbnail(at: url) }
         }
         let valid = folder.appendingPathComponent("valid.png")
         try fixture(at: valid)
+        let entries = try MediaLoader.discover(in: folder)
+        #expect(Set(entries.map(\.url)) == [empty, corrupt, valid])
+        #expect(try ImageLoader.details(at: valid).width == 12)
+        #expect(try ImageLoader.decode(at: valid).width == 12)
         #expect(try ImageLoader.thumbnail(at: valid).width == 12)
     }
 }
@@ -177,12 +178,12 @@ func embeddedRatingAndSidecarExclusion() throws {
     }
 }
 
-/// Ensures folder discovery skips RAW, subdirectories, and symbolic links but retains corrupt supported images.
+/// Ensures discovery skips unsupported files, subdirectories, and symbolic links and preserves the RAW error.
 @Test
-func folderDiscoveryAndRecoverableErrors() throws {
+func folderDiscoveryExclusions() throws {
     try withFolder { folder in
         try fixture(at: folder.appendingPathComponent("valid.png"))
-        for name in ["raw.dng", "corrupt.jpg", "notes.txt"] {
+        for name in ["raw.dng", "notes.txt"] {
             try Data().write(to: folder.appendingPathComponent(name))
         }
         try FileManager.default.createDirectory(
@@ -191,15 +192,9 @@ func folderDiscoveryAndRecoverableErrors() throws {
             at: folder.appendingPathComponent("link.png"),
             withDestinationURL: folder.appendingPathComponent("valid.png"))
         let entries = try MediaLoader.discover(in: folder)
-        #expect(Set(entries.map { $0.url.lastPathComponent }) == ["valid.png", "corrupt.jpg"])
-        #expect(
-            entries.first(where: { $0.url.lastPathComponent == "valid.png" })?.url
-                == folder.appendingPathComponent("valid.png"))
-        #expect(throws: MediaLoadError.self) {
-            try ImageLoader.decode(at: folder.appendingPathComponent("corrupt.jpg"))
-        }
-        #expect(throws: MediaLoadError.self) {
-            try ImageLoader.decode(at: folder.appendingPathComponent("missing.jpg"))
+        #expect(entries.map(\.url) == [folder.appendingPathComponent("valid.png")])
+        #expect(throws: MediaLoadError.raw) {
+            try ImageLoader.thumbnail(at: folder.appendingPathComponent("unsupported.raw"))
         }
         do {
             _ = try ImageLoader.decode(at: folder.appendingPathComponent("raw.dng"))
@@ -283,7 +278,7 @@ func captureTimestamp() {
     #expect(ImageLoader.captureDate("not a date", offset: nil) == nil)
 }
 
-/// Ensures oversized images fail from their header before allocating a full decoded buffer.
+/// Ensures the pixel limit blocks both decode paths while metadata remains readable.
 @Test
 func oversizedImageIsRecoverable() throws {
     try withFolder { folder in
@@ -297,6 +292,9 @@ func oversizedImageIsRecoverable() throws {
         // Change only the synthetic JPEG's SOF dimensions; no large pixel allocation is needed.
         bytes.replaceSubrange((marker + 5)...(marker + 8), with: [0x23, 0x28, 0x23, 0x28])
         try Data(bytes).write(to: url)
+        let details = try ImageLoader.details(at: url)
+        #expect(details.width == 9000 && details.height == 9000)
+        #expect(throws: MediaLoadError.tooLarge) { try ImageLoader.thumbnail(at: url) }
         do {
             _ = try ImageLoader.decode(at: url)
             Issue.record("Oversized image must be rejected before decoding")

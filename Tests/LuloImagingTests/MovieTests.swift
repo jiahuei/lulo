@@ -7,16 +7,12 @@ import Testing
 
 @testable import LuloImaging
 
-private func movieFixture(_ name: String = "pattern.mov") throws -> URL {
-    try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
-}
-
 /// Ensures playback and preview assets cannot follow external media references or open remote URLs.
 @Test
 func movieAssetRestrictions() throws {
     let remote = try #require(URL(string: "https://example.invalid/clip.mov"))
     #expect(throws: MediaLoadError.self) { try MovieLoader.asset(at: remote) }
-    let asset = try MovieLoader.asset(at: movieFixture())
+    let asset = try MovieLoader.asset(at: fixtureURL("pattern.mov"))
     #expect(asset.referenceRestrictions == .forbidAll)
 }
 
@@ -25,7 +21,7 @@ func movieAssetRestrictions() throws {
 func movieDiscoveryAndThumbnails() async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let source = try movieFixture()
+    let source = try fixtureURL("pattern.mov")
     let movie = folder.appendingPathComponent("video.MOV")
     try FileManager.default.copyItem(at: source, to: movie)
     try fixture(at: folder.appendingPathComponent("photo.png"))
@@ -64,7 +60,7 @@ func movieDiscoveryAndThumbnails() async throws {
     ("H265-420-10bit-LongGOP-PCM.MOV", MediaFormat.mov),
 ])
 func suppliedMoviePreviews(_ name: String, format: MediaFormat) async throws {
-    let url = try movieFixture(name)
+    let url = try fixtureURL(name)
     let original = try Data(contentsOf: url)
     #expect(try MediaLoader.validateFormat(url) == format)
     #expect(throws: MediaLoadError.self) { try ImageLoader.decode(at: url) }
@@ -92,7 +88,7 @@ func movieThumbnailRecovery(_ name: String) async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let movie = folder.appendingPathComponent(name)
-    let source = try movieFixture(name)
+    let source = try fixtureURL(name)
     let bytes = try Data(contentsOf: source)
     try bytes.write(to: movie)
     let access = FileAccess(url: movie)
@@ -134,7 +130,7 @@ func movieSampleTolerance() {
 /// Ensures nearby frames from a single long GOP remain distinct and in chronological order.
 @Test
 func longGOPAnimationOrder() async throws {
-    let url = try movieFixture("long-gop.mp4")
+    let url = try fixtureURL("long-gop.mp4")
     let animation = try await ThumbnailLoader().load(at: url, access: FileAccess(url: url), animateMovie: true)
     // Every frame of the synthetic clip is a uniform gray, brighter than the previous frame.
     let context = try #require(
@@ -155,7 +151,7 @@ func longGOPAnimationOrder() async throws {
 /// Ensures adding motion reuses the rotated still and charges every retained frame exactly once.
 @Test
 func movieAnimationCache() async throws {
-    let url = try movieFixture()
+    let url = try fixtureURL("pattern.mov")
     let access = FileAccess(url: url)
     let loader = ThumbnailLoader()
     let still = try await loader.load(at: url, access: access)
@@ -175,7 +171,7 @@ func movieAnimationCache() async throws {
 /// Ensures callers with a poster-only byte budget retain it when a larger animation cannot be cached.
 @Test
 func oversizedMovieAnimationKeepsPoster() async throws {
-    let url = try movieFixture()
+    let url = try fixtureURL("pattern.mov")
     let access = FileAccess(url: url)
     let still = try await ThumbnailLoader().load(at: url, access: access)
     let small = ThumbnailLoader(byteLimit: still.byteCost)
@@ -190,7 +186,7 @@ func oversizedMovieAnimationKeepsPoster() async throws {
 /// Ensures cancelling an in-progress animation reaches its decoder and preserves the cached poster.
 @Test
 func cancelledMovieAnimationKeepsPoster() async throws {
-    let url = try movieFixture()
+    let url = try fixtureURL("pattern.mov")
     let access = FileAccess(url: url)
     let started = AsyncStream<Void>.makeStream()
     let finish = AsyncStream<Void>.makeStream()

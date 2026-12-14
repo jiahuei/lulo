@@ -8,106 +8,73 @@ import Testing
 
 private struct SuppliedImage: Sendable {
     let name: String
-    let format: MediaFormat
-    let width: Int
-    let height: Int
+    let expected: (format: MediaFormat, width: Int, height: Int)?
 
-    static let supported = [
-        SuppliedImage(name: "DSCF2180-LR-16.bmp", format: .bmp, width: 156, height: 104),
-        SuppliedImage(name: "DSCF2180-LR-24.bmp", format: .bmp, width: 156, height: 104),
-        SuppliedImage(name: "DSCF2180-LR-24-OS2.bmp", format: .bmp, width: 156, height: 104),
-        SuppliedImage(name: "DSCF2180-LR-32.bmp", format: .bmp, width: 156, height: 104),
-        SuppliedImage(name: "DSCF2180-LR.jxl", format: .jpegXL, width: 624, height: 416),
-        SuppliedImage(name: "DSCF2180-LR.webp", format: .webP, width: 624, height: 416),
-        SuppliedImage(name: "IMG_0308.heic", format: .heif, width: 1576, height: 2100),
-    ]
-
-    static let unsupported = [
-        (name: "DSCF2180-LR.gif", width: 312, height: 208),
-        (name: "DSCF2180-LR.avif", width: 624, height: 416),
+    static let all = [
+        SuppliedImage(name: "DSCF2180-LR-16.bmp", expected: (.bmp, 156, 104)),
+        SuppliedImage(name: "DSCF2180-LR-24.bmp", expected: (.bmp, 156, 104)),
+        SuppliedImage(name: "DSCF2180-LR-24-OS2.bmp", expected: (.bmp, 156, 104)),
+        SuppliedImage(name: "DSCF2180-LR-32.bmp", expected: (.bmp, 156, 104)),
+        SuppliedImage(name: "DSCF2180-LR.jxl", expected: (.jpegXL, 624, 416)),
+        SuppliedImage(name: "DSCF2180-LR.webp", expected: (.webP, 624, 416)),
+        SuppliedImage(name: "IMG_0308.heic", expected: (.heif, 1576, 2100)),
+        SuppliedImage(name: "DSCF2180-LR.gif", expected: nil),
+        SuppliedImage(name: "DSCF2180-LR.avif", expected: nil),
     ]
 }
 
-private func suppliedImageURL(_ name: String) throws -> URL {
-    try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures"))
-}
-
-/// Ensures supported encodings render at full size and as bounded thumbnails without modifying their bytes.
-@Test(arguments: SuppliedImage.supported)
-private func suppliedImageRendering(_ fixture: SuppliedImage) throws {
-    let url = try suppliedImageURL(fixture.name)
+/// Ensures Lulo renders supported images and rejects unsupported extensions without changing source bytes.
+@Test(arguments: SuppliedImage.all)
+private func suppliedImageLoading(_ fixture: SuppliedImage) throws {
+    let url = try fixtureURL(fixture.name)
     let before = SHA256.hash(data: try Data(contentsOf: url))
-    #expect(try MediaLoader.validateFormat(url) == fixture.format)
-    let details = try ImageLoader.details(at: url)
-    #expect(details.entry.format == fixture.format)
-    #expect(details.width == fixture.width)
-    #expect(details.height == fixture.height)
-    let image = try ImageLoader.decode(at: url)
-    #expect(image.width == fixture.width)
-    #expect(image.height == fixture.height)
-    #expect(image.colorSpace != nil)
-    let thumbnail = try ImageLoader.thumbnail(at: url)
-    #expect(max(thumbnail.width, thumbnail.height) == min(320, max(fixture.width, fixture.height)))
-    #expect(
-        abs(Double(thumbnail.width) / Double(thumbnail.height) - Double(fixture.width) / Double(fixture.height)) < 0.01)
-    #expect(thumbnail.colorSpace != nil)
-    if fixture.format == .heif {
-        let alpha: [CGImageAlphaInfo] = [.premultipliedLast, .premultipliedFirst, .last, .first]
-        #expect(alpha.contains(image.alphaInfo))
-        #expect(alpha.contains(thumbnail.alphaInfo))
+    if let (format, width, height) = fixture.expected {
+        #expect(try MediaLoader.validateFormat(url) == format)
+        let details = try ImageLoader.details(at: url)
+        #expect(details.entry.format == format)
+        #expect(details.width == width)
+        #expect(details.height == height)
+        let image = try ImageLoader.decode(at: url)
+        #expect(image.width == width)
+        #expect(image.height == height)
+        #expect(image.colorSpace != nil)
+        let thumbnail = try ImageLoader.thumbnail(at: url)
+        #expect(max(thumbnail.width, thumbnail.height) == min(320, max(width, height)))
+        #expect(abs(Double(thumbnail.width) / Double(thumbnail.height) - Double(width) / Double(height)) < 0.01)
+        #expect(thumbnail.colorSpace != nil)
+        if format == .heif {
+            let alpha: [CGImageAlphaInfo] = [.premultipliedLast, .premultipliedFirst, .last, .first]
+            #expect(alpha.contains(image.alphaInfo))
+            #expect(alpha.contains(thumbnail.alphaInfo))
+        }
+    } else {
+        // A missing file must still fail the extension check before Image I/O tries to read it.
+        let suffix = url.pathExtension.uppercased()
+        let missing = url.deletingLastPathComponent().appendingPathComponent("missing.\(suffix)")
+        for candidate in [url, missing] {
+            #expect(throws: MediaLoadError.unsupported) { try MediaLoader.validateFormat(candidate) }
+            #expect(throws: MediaLoadError.unsupported) { try ImageLoader.details(at: candidate) }
+            #expect(throws: MediaLoadError.unsupported) { try ImageLoader.decode(at: candidate) }
+            #expect(throws: MediaLoadError.unsupported) { try ImageLoader.thumbnail(at: candidate) }
+        }
     }
-    #expect(SHA256.hash(data: try Data(contentsOf: url)) == before)
-}
-
-/// Ensures Lulo reports valid GIF and AVIF files as unsupported even when Image I/O can decode them.
-@Test(arguments: SuppliedImage.unsupported)
-private func unsupportedSuppliedImage(name: String, width: Int, height: Int) throws {
-    let url = try suppliedImageURL(name)
-    let before = SHA256.hash(data: try Data(contentsOf: url))
-    let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
-    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
-    #expect(image.width == width)
-    #expect(image.height == height)
-    #expect(throws: MediaLoadError.unsupported) { try ImageLoader.details(at: url) }
-    #expect(throws: MediaLoadError.unsupported) { try ImageLoader.decode(at: url) }
-    #expect(throws: MediaLoadError.unsupported) { try ImageLoader.thumbnail(at: url) }
     #expect(SHA256.hash(data: try Data(contentsOf: url)) == before)
 }
 
 /// Ensures discovery skips unsupported images and records the format and dimensions of every supported image.
 @Test
 private func suppliedImageDiscovery() throws {
-    let folder = try temporaryTestFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let supportedNames = SuppliedImage.supported.map(\.name)
-    for name in supportedNames + SuppliedImage.unsupported.map(\.name) {
-        try FileManager.default.copyItem(at: suppliedImageURL(name), to: folder.appendingPathComponent(name))
+    try withFolder { folder in
+        for fixture in SuppliedImage.all {
+            let destination = folder.appendingPathComponent(fixture.name)
+            try FileManager.default.copyItem(at: fixtureURL(fixture.name), to: destination)
+        }
+        let entries = try MediaLoader.discover(in: folder)
+        #expect(entries.count == SuppliedImage.all.compactMap(\.expected).count)
+        for fixture in SuppliedImage.all {
+            let entry = entries.first { $0.url.lastPathComponent == fixture.name }
+            #expect(entry?.format == fixture.expected?.format)
+            #expect(entry?.pixelSize == fixture.expected.map { CGSize(width: $0.width, height: $0.height) })
+        }
     }
-    let entries = try MediaLoader.discover(in: folder)
-    #expect(Set(entries.map { $0.url.lastPathComponent }) == Set(supportedNames))
-    for fixture in SuppliedImage.supported {
-        let entry = try #require(entries.first { $0.url.lastPathComponent == fixture.name })
-        #expect(entry.format == fixture.format)
-        #expect(entry.pixelSize == CGSize(width: fixture.width, height: fixture.height))
-    }
-}
-
-/// Ensures corrupt and missing new formats fail recoverably while discovery and subsequent loading stay usable.
-@Test(arguments: ["bmp", "jxl", "webp", "heic"])
-private func extendedFormatFailures(_ suffix: String) throws {
-    let folder = try temporaryTestFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let corrupt = folder.appendingPathComponent("corrupt.\(suffix)")
-    try Data("invalid image".utf8).write(to: corrupt)
-    for url in [corrupt, folder.appendingPathComponent("missing.\(suffix)")] {
-        #expect(throws: MediaLoadError.self) { try ImageLoader.decode(at: url) }
-        #expect(throws: MediaLoadError.self) { try ImageLoader.thumbnail(at: url) }
-        #expect(throws: MediaLoadError.self) { try ImageLoader.details(at: url) }
-    }
-    let valid = folder.appendingPathComponent("valid.png")
-    try fixture(at: valid)
-    let entries = try MediaLoader.discover(in: folder)
-    #expect(Set(entries.map(\.url)) == [corrupt, valid])
-    #expect(try ImageLoader.decode(at: valid).width == 12)
-    #expect(try ImageLoader.thumbnail(at: valid).width == 12)
 }

@@ -39,13 +39,16 @@ public enum ImageLoader {
     // ImageStore separately bounds cached images; Image I/O uses additional working memory.
     public static let maximumPixelCount = 64_000_000
 
-    public static func details(at url: URL) throws -> ImageDetails {
+    private static func imageSource(at url: URL) throws -> (MediaFormat, CGImageSource, [String: Any]) {
         let format = try MediaLoader.validateStillImage(url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
-        else {
-            throw MediaLoadError.unreadable
-        }
+        else { throw MediaLoadError.unreadable }
+        return (format, source, properties)
+    }
+
+    public static func details(at url: URL) throws -> ImageDetails {
+        let (format, source, properties) = try imageSource(at: url)
         let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
         let tiff = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
         let gps = properties[kCGImagePropertyGPSDictionary as String] as? [String: Any] ?? [:]
@@ -160,10 +163,8 @@ public enum ImageLoader {
     }
 
     private static func decode(at url: URL, maximumPixelSize: Int?) throws -> CGImage {
-        _ = try MediaLoader.validateStillImage(url)
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
-            let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
+        let (_, source, properties) = try imageSource(at: url)
+        guard let width = (properties[kCGImagePropertyPixelWidth as String] as? NSNumber)?.intValue,
             let height = (properties[kCGImagePropertyPixelHeight as String] as? NSNumber)?.intValue,
             width > 0, height > 0
         else { throw MediaLoadError.unreadable }

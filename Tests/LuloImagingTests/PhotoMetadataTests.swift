@@ -7,8 +7,7 @@ import Testing
 /// Ensures the owner's approved smaller JPEG retains its shooting, GPS, altitude, timezone, and full-resolution data.
 @Test
 func realPhotoMetadataAndDecode() throws {
-    let url = try #require(
-        Bundle.module.url(forResource: "DSCF2143-LR-light", withExtension: "jpg", subdirectory: "Fixtures"))
+    let url = try fixtureURL("DSCF2143-LR-light.jpg")
     let before = SHA256.hash(data: try Data(contentsOf: url))
     let details = try ImageLoader.details(at: url)
     let fields = Dictionary(uniqueKeysWithValues: details.groups.flatMap(\.fields).map { ($0.name, $0.value) })
