@@ -458,6 +458,19 @@ enum RenderPreviews {
         canvas.mouseDown(with: event)
     }
 
+    private static func focusForKeyEvents(_ window: NSWindow, line: Int = #line) throws {
+        // The preview tool runs without NSApplication.run(), so it must dispatch activation events itself.
+        NSApp.activate(ignoringOtherApps: true)
+        try waitUntil(line: line) {
+            while let event = NSApp.nextEvent(matching: .appKitDefined, until: Date(), inMode: .default, dequeue: true)
+            {
+                NSApp.sendEvent(event)
+            }
+            window.makeKeyAndOrderFront(nil)
+            return window.isKeyWindow
+        }
+    }
+
     private static func keyEvent(_ code: UInt16, in window: NSWindow) throws -> NSEvent {
         let keys: [UInt16: String] = [36: "\r", 123: "\u{F702}", 124: "\u{F703}", 125: "\u{F701}", 126: "\u{F700}"]
         let flags: NSEvent.ModifierFlags = (123...126).contains(code) ? [.numericPad, .function] : []
@@ -801,8 +814,7 @@ enum RenderPreviews {
                 player.rate == 0,
                 canvas.isHidden, canvas.image == nil, !viewer.imageControlsEnabled, !viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
-            window.makeKeyAndOrderFront(nil)
-            try waitUntil { window.isKeyWindow }
+            try focusForKeyEvents(window)
             let start = player.currentTime()
             NSApp.sendEvent(try keyEvent(124, in: window))
             settle()
@@ -954,8 +966,7 @@ enum RenderPreviews {
         }
         defer { check.cancel() }
         try waitUntil { prefetched }
-        window.makeKeyAndOrderFront(nil)
-        try waitUntil { window.isKeyWindow }
+        try focusForKeyEvents(window)
         NSApp.sendEvent(try keyEvent(124, in: window))
         try waitUntil { window.title == next.lastPathComponent && !canvas.isLoading && canvas.image != nil }
         viewer.toggleSidebar()
