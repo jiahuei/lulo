@@ -146,7 +146,8 @@ These are release tasks, not features already supplied by this checklist.
 ```sh
 LULO_ARCHIVE='/path/to/Lulo.xcarchive'
 plutil -p "$LULO_ARCHIVE/Products/Applications/Lulo.app/Contents/Info.plist"
-lipo "$LULO_ARCHIVE/Products/Applications/Lulo.app/Contents/MacOS/Lulo" -verify_arch arm64 x86_64
+lipo "$LULO_ARCHIVE/Products/Applications/Lulo.app/Contents/MacOS/Lulo" -verify_arch arm64
+lipo "$LULO_ARCHIVE/Products/Applications/Lulo.app/Contents/MacOS/Lulo" -verify_arch x86_64
 codesign --verify --deep --strict "$LULO_ARCHIVE/Products/Applications/Lulo.app"
 codesign --display --entitlements - "$LULO_ARCHIVE/Products/Applications/Lulo.app"
 ```
