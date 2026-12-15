@@ -1001,7 +1001,6 @@ enum RenderPreviews {
         defer { check.cancel() }
         try waitUntil { prefetched }
         try focusForKeyEvents(window)
-        // Use the player's initial focus and native keyboard shortcuts before adding a test control.
         guard let firstPlayer = view.player, let item = firstPlayer.currentItem, firstPlayer.rate == 0 else {
             throw PreviewError.movieFailed(line: #line)
         }
@@ -1009,9 +1008,9 @@ enum RenderPreviews {
         try waitUntil { firstPlayer.rate > 0 && firstPlayer.currentTime().seconds > 0 }
         try press(49, in: window)
         try waitUntil { firstPlayer.rate == 0 && firstPlayer.currentTime() < item.duration }
-        guard window.firstResponder === view || window.firstResponder === window else {
-            throw PreviewError.movieFailed(line: #line)
-        }
+        // Exercise AVKit's own focused view before installing any test control in the player.
+        guard let focus = window.firstResponder as? NSView, focus !== view, focus.isDescendant(of: view)
+        else { throw PreviewError.movieFailed(line: #line) }
         try press(124, in: window)
         try waitUntil { window.title == next.lastPathComponent && !canvas.isLoading && canvas.image != nil }
         viewer.toggleSidebar()
@@ -1041,7 +1040,7 @@ enum RenderPreviews {
             !panel.isHidden, info.isEnabled, info.state == .on,
             info.toolTip == "Hide metadata", info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
-        print("Verified native Space playback, movie-to-photo prefetch, arrow navigation and metadata controls.")
+        print("Verified native Space playback, arrow navigation from an AVKit subview, prefetch and metadata controls.")
     }
 
     /// Ensures the three supplied movies appear under their own filters and play through the native viewer.
