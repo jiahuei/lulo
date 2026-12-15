@@ -80,7 +80,7 @@ final class MovieView: AVPlayerView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        // AppKit also calls this with nil when it tears down the window.
+        // AppKit passes nil when the view is detached or its window is deallocated.
         if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor) }
         arrowMonitor = nil
         guard newWindow != nil else { return }
@@ -99,7 +99,7 @@ final class MovieView: AVPlayerView {
     private func hasPlaybackFocus(in window: NSWindow) -> Bool {
         guard window === self.window, window.isKeyWindow, window.attachedSheet == nil, !isHiddenOrHasHiddenAncestor
         else { return false }
-        // AppKit makes the window first responder if the player declines focus.
+        // A focused control can disappear and leave the window as first responder.
         let focus = window.firstResponder
         return focus === self || focus === window || (focus as? NSView)?.isDescendant(of: self) == true
     }

@@ -493,6 +493,14 @@ enum RenderPreviews {
         }
     }
 
+    /// Ensures modified arrows leave the current image or movie selected.
+    private static func verifyModifiedArrows(in window: NSWindow, file: URL) throws {
+        for modifier: NSEvent.ModifierFlags in [.shift, .option, .control, .command] {
+            try press(124, in: window, modifiers: modifier)
+            guard window.title == file.lastPathComponent else { throw PreviewError.navigationFailed }
+        }
+    }
+
     /// Records keys that reach a focused control after application event monitoring.
     private final class KeyReceiver: NSView {
         override var acceptsFirstResponder: Bool { true }
@@ -809,7 +817,7 @@ enum RenderPreviews {
         )
     }
 
-    /// Ensures a lone movie keeps its position on arrow navigation, stops when replaced and recovers from failed loads.
+    /// Ensures a lone movie keeps its position, navigation survives focus loss, and failed movies are recoverable.
     private static func verifyMoviePlayback(fixture: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -946,7 +954,15 @@ enum RenderPreviews {
         }
 
         func verifyRecovery() throws {
-            viewer.nextItem()
+            try focusForKeyEvents(window)
+            guard let overlay = view.contentOverlayView else { throw PreviewError.movieFailed(line: #line) }
+            let control = KeyReceiver()
+            try control.focus(in: overlay)
+            try verifyModifiedArrows(in: window, file: movie)
+            // Keep navigation working when a focused control disappears while the movie is still visible.
+            control.removeFromSuperview()
+            guard window.firstResponder === window else { throw PreviewError.movieFailed(line: #line) }
+            try press(124, in: window)
             try waitUntil { !canvas.isLoading && canvas.image != nil && window.title == photo.lastPathComponent }
             guard view.player == nil, !canvas.isHidden, viewer.imageControlsEnabled, viewer.canTrashCurrentMedia
             else { throw PreviewError.movieFailed(line: #line) }
@@ -1008,7 +1024,7 @@ enum RenderPreviews {
         try waitUntil { firstPlayer.rate > 0 && firstPlayer.currentTime().seconds > 0 }
         try press(49, in: window)
         try waitUntil { firstPlayer.rate == 0 && firstPlayer.currentTime() < item.duration }
-        // Exercise AVKit's own focused view before installing any test control in the player.
+        // AVKit currently focuses a subview after Space. Recheck this assumption when upgrading macOS.
         guard let focus = window.firstResponder as? NSView, focus !== view, focus.isDescendant(of: view)
         else { throw PreviewError.movieFailed(line: #line) }
         try press(124, in: window)
@@ -1600,8 +1616,8 @@ enum RenderPreviews {
         }
         try focusForKeyEvents(window)
         guard window.firstResponder === canvas else { throw PreviewError.navigationFailed }
-        try press(124, in: window, modifiers: .shift)
-        guard window.title == urls[0].lastPathComponent, !canvas.isLoading else { throw PreviewError.navigationFailed }
+        try verifyModifiedArrows(in: window, file: urls[0])
+        guard !canvas.isLoading else { throw PreviewError.navigationFailed }
         func arrow(_ direction: Int) throws {
             let retainedImage = canvas.image
             let retainedScale = canvas.zoom.scale
