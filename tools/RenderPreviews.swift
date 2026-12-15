@@ -1220,6 +1220,9 @@ enum RenderPreviews {
             else { throw PreviewError.galleryFailed(line: #line) }
             return event
         }
+        // Resizing the window and switching layouts can move the toolbar before the next display pass.
+        // Resolve its constraints before converting button coordinates to window coordinates.
+        window.layoutIfNeeded()
         let down = try event(.leftMouseDown, at: point)
         let drag = try end.map { try event(.leftMouseDragged, at: $0) }
         let up = try event(.leftMouseUp, at: end ?? point)
