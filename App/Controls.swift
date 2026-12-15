@@ -1,6 +1,11 @@
 import AppKit
 
 extension NSEvent {
+    /// Images and movies reserve plain horizontal arrows for file navigation.
+    var fileNavigationDelta: Int? {
+        modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) ? horizontalArrowDelta : nil
+    }
+
     var horizontalArrowDelta: Int? {
         switch keyCode {
         case 123: -1

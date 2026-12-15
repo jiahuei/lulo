@@ -80,6 +80,7 @@ final class MovieView: AVPlayerView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        // AppKit also calls this with nil when it tears down the window.
         if let arrowMonitor { NSEvent.removeMonitor(arrowMonitor) }
         arrowMonitor = nil
         guard newWindow != nil else { return }
@@ -87,8 +88,7 @@ final class MovieView: AVPlayerView {
         // A focused AVKit control can step frames before keyDown reaches MovieView.
         // Handle plain arrows before dispatch and leave other shortcuts to the player.
         arrowMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let delta = event.horizontalArrowDelta,
-                event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+            guard let delta = event.fileNavigationDelta,
                 let self, let window = event.window, self.hasPlaybackFocus(in: window), let navigate = self.navigate
             else { return event }
             navigate(delta)
