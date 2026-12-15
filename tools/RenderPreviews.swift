@@ -1201,7 +1201,7 @@ enum RenderPreviews {
         duringTracking: (@MainActor @Sendable () -> Void)? = nil
     ) throws {
         guard let window = button.window else { throw PreviewError.missingWindow }
-        // Native tracking blocks this call; report a missing release instead of hanging the entire CI job.
+        // Native tracking can block this call. Report a missing release before the CI job times out.
         let description =
             "\(button.accessibilityLabel() ?? button.title) at \(point), release \(end ?? point), held \(duringTracking != nil)"
         let fail: @Sendable () -> Void = {
@@ -1234,7 +1234,7 @@ enum RenderPreviews {
             }
         }
         if duringTracking != nil {
-            // Withhold mouse-up until AppKit enters its tracking loop, establishing the overlap deterministically.
+            // If AppKit tracks the press in a nested loop, run the toolbar update there before mouse-up.
             let complete: @MainActor @Sendable () -> Void = {
                 duringTracking?()
                 NSApp.postEvent(up, atStart: false)
@@ -1257,6 +1257,9 @@ enum RenderPreviews {
                 matching: .leftMouseDown, until: Date(), inMode: .default, dequeue: true)
         else { throw PreviewError.galleryFailed(line: #line) }
         NSApp.sendEvent(queued)
+        // AppKit can also return from mouse-down with the button still pressed.
+        // Run the same update before dispatching the queued release in the defer block.
+        if button.isHighlighted { timer?.fire() }
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
