@@ -10,7 +10,7 @@ Apple references were checked on **2026-11-13** and Xcode setup was reviewed on 
 | --- | --- | --- |
 | App | AppKit app for macOS 14+, Apple Silicon and Intel | Test both architectures and the minimum supported OS |
 | Build | `Lulo.xcodeproj`, shared `Lulo` scheme, local Swift package | Use the root project and run package tests separately |
-| CI toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2 | Use the Mac App Store version for local checks or match CI with Xcode 16.4 |
+| CI toolchain | Xcode 27.2 (27B52), Apple Swift 6.4 | Use the Mac App Store version for local checks or match CI with Xcode 27.2 |
 | Identity | `com.jiahuei.Lulo`, automatic signing, no team committed | Confirm ownership and select your team locally |
 | Version | `0.1.0` / `1`, hardcoded in `App/Info.plist` | Set the release version and a fresh build number |
 | Icon | Loupe artwork in `App/Assets.xcassets/AppIcon.appiconset` | Verify the existing icon in the archive and installed app |
@@ -24,14 +24,14 @@ Apple references were checked on **2026-11-13** and Xcode setup was reviewed on 
 - [ ] Check **Apple menu > About This Mac** for the model, chip, and macOS version. Back up before upgrading and leave room for Xcode, build products, and archives.
 - [ ] Choose one full Xcode installation using [Apple's compatibility table](https://developer.apple.com/xcode/system-requirements/). Lulo runs on macOS 14 or later, but Xcode has its own host requirements. Command Line Tools alone are insufficient.
   - For **local development and release checks**, use [Xcode from the Mac App Store](https://apps.apple.com/app/xcode/id497799835) at `/Applications/Xcode.app`. Xcode 27.3 requires macOS 26.6 or later and a Mac with an M1 chip or later. If your Mac cannot run the Store version, choose a compatible release from [Apple Developer Downloads](https://developer.apple.com/download/all/).
-  - To **match the CI toolchain** on macOS 15.3 through 26.1.x, download Xcode 16.4 from Apple Developer Downloads. Expand the `.xip` and move the app to `/Applications/Xcode_16.4.app`. On newer systems, use the PR's CI run for the Xcode 16.4 results.
+  - To **match the CI toolchain** on macOS 26.6 or later, download Xcode 27.2 from Apple Developer Downloads. Expand the `.xip` and move the app to `/Applications/Xcode_27.2.app`. You can keep it alongside the Mac App Store installation.
 - [ ] Open the chosen Xcode once, accept its license, and install the required macOS components. You can skip the iOS simulator.
 - [ ] In Terminal, run the command for your installation to [select Xcode for the current shell](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings).
 
 | Xcode                | Swift | macOS SDK | Terminal command                                                       |
 | -------------------- | ----- | --------- | ---------------------------------------------------------------------- |
 | 27.3 (Mac App Store) | 6.4   | 27.3      | `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`      |
-| 16.4 (16F6, CI)      | 6.1.2 | 15.5      | `export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer` |
+| 27.2 (27B52, CI)     | 6.4   | 27.2      | `export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer` |
 
 Adjust the path if you installed Xcode elsewhere. `DEVELOPER_DIR` overrides the system default from `xcode-select`. Repeat the chosen command in each new shell or run `unset DEVELOPER_DIR` to return to the default.
 
@@ -44,7 +44,7 @@ xcodebuild -showsdks
 git --version
 ```
 
-[macOS CI](.github/workflows/macos.yml) selects Xcode 16.4 on `macos-15`. You can run the same checks with Xcode 27.3, but differences in the Swift compiler, formatter, and macOS SDK can change diagnostics and build results. Record local results separately from CI results for the same commit. Resolve compatibility issues through a PR.
+[macOS CI](.github/workflows/macos.yml) selects Xcode 27.2 on the `xcode-27` runner. Xcode 27.3 runs the same checks with Swift 6.4, but its newer macOS SDK can change diagnostics and build results. Record local results separately from CI results for the same commit. Resolve compatibility issues through a PR.
 
 Swift Package Manager and Git come with Xcode. Lulo has no external package dependencies and needs neither Homebrew nor CocoaPods.
 
