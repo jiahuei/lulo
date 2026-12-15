@@ -55,9 +55,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var folderScanned = false
     /// Whether Gallery shows a listing whose metadata a running scan is still reading.
     private var readingDetails = false
-    typealias DiscoverContents = @Sendable (
-        URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (MediaLoader.FolderContents) -> Void
-    ) throws -> MediaLoader.FolderContents
+    typealias DiscoverContents =
+        @Sendable (
+            URL, _ isCancelled: @Sendable () -> Bool, _ onListing: (MediaLoader.FolderContents) -> Void
+        ) throws -> MediaLoader.FolderContents
     typealias MoveToTrash = @Sendable (URL, FileAccess) async throws -> Void
     private let moveToTrash: MoveToTrash
     private var trashInProgress = false

@@ -2,7 +2,7 @@
 
 For first-time MacBook setup, signing, and Mac App Store publication, follow [APP_STORE_CHECKLIST.md](APP_STORE_CHECKLIST.md).
 
-Run commands from the repository root. Lulo targets macOS 14+. The [macOS workflow](.github/workflows/macos.yml) uses **Xcode 27.2 (27B52), Apple Swift 6.4** on the `xcode-27` runner. Xcode 27.2 requires macOS 26.6 or later. AppKit, Image I/O, and interactive verification require macOS.
+Run commands from the repository root. Lulo targets macOS 14+. The [macOS workflow](.github/workflows/macos.yml) uses **Xcode 27.2 (27B52), Apple Swift 6.4.2** on the `xcode-27` runner. Xcode 27.2 requires macOS 26.6 or later. AppKit, Image I/O, and interactive verification require macOS.
 
 Open `Lulo.xcodeproj` in your selected Xcode and run the shared **Lulo** scheme. See [Build and test](#build-and-test) for command-line checks and local signing. The initial implementation needs the interactive macOS verification below before release.
 

@@ -10,7 +10,7 @@ Apple references were checked on **2026-11-13** and Xcode setup was reviewed on 
 | --- | --- | --- |
 | App | AppKit app for macOS 14+, Apple Silicon and Intel | Test both architectures and the minimum supported OS |
 | Build | `Lulo.xcodeproj`, shared `Lulo` scheme, local Swift package | Use the root project and run package tests separately |
-| CI toolchain | Xcode 27.2 (27B52), Apple Swift 6.4 | Use the Mac App Store version for local checks or match CI with Xcode 27.2 |
+| CI toolchain | Xcode 27.2 (27B52), Apple Swift 6.4.2 | Use the Mac App Store version for local checks or match CI with Xcode 27.2 |
 | Identity | `com.jiahuei.Lulo`, automatic signing, no team committed | Confirm ownership and select your team locally |
 | Version | `0.1.0` / `1`, hardcoded in `App/Info.plist` | Set the release version and a fresh build number |
 | Icon | Loupe artwork in `App/Assets.xcassets/AppIcon.appiconset` | Verify the existing icon in the archive and installed app |
@@ -31,7 +31,7 @@ Apple references were checked on **2026-11-13** and Xcode setup was reviewed on 
 | Xcode                | Swift | macOS SDK | Terminal command                                                       |
 | -------------------- | ----- | --------- | ---------------------------------------------------------------------- |
 | 27.3 (Mac App Store) | 6.4   | 27.3      | `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`      |
-| 27.2 (27B52, CI)     | 6.4   | 27.2      | `export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer` |
+| 27.2 (27B52, CI)     | 6.4.2 | 27.2      | `export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer` |
 
 Adjust the path if you installed Xcode elsewhere. `DEVELOPER_DIR` overrides the system default from `xcode-select`. Repeat the chosen command in each new shell or run `unset DEVELOPER_DIR` to return to the default.
 
