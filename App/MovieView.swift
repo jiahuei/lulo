@@ -8,6 +8,7 @@ final class MovieView: AVPlayerView {
     var navigate: ((Int) -> Void)?
     private var source: (url: URL, stamp: FileStamp?, access: FileAccess)?
     private var statusObservation: NSKeyValueObservation?
+    private var displayObservation: NSKeyValueObservation?
     private var failureObserver: NSObjectProtocol?
     private var arrowMonitor: Any?
 
@@ -43,20 +44,25 @@ final class MovieView: AVPlayerView {
         }
         source = (url, stamp, access)
         let item = AVPlayerItem(asset: asset)
-        // Both notifications can arrive after navigation, even for a previous open of the same URL.
+        // Notifications can arrive after navigation, even for a previous open of the same URL.
         let update = { @MainActor [weak self, weak item] (playbackFailed: Bool) in
-            guard let item, self?.player?.currentItem === item else { return }
+            guard let self, let item, self.player?.currentItem === item, self.statusObservation != nil else { return }
             if playbackFailed || item.status == .failed {
                 failed()
-            } else if item.status == .readyToPlay {
-                if item.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) {
-                    ready()
-                } else {
+            } else if item.status == .readyToPlay, self.displayObservation != nil {
+                // Playback can be ready before AVKit has a frame to replace the previous picture.
+                if !item.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) {
                     failed()
+                } else if self.isReadyForDisplay {
+                    self.displayObservation = nil
+                    ready()
                 }
             }
         }
         statusObservation = item.observe(\.status, options: [.new]) { _, _ in
+            Task { @MainActor in update(false) }
+        }
+        displayObservation = observe(\.isReadyForDisplay, options: [.new]) { _, _ in
             Task { @MainActor in update(false) }
         }
         failureObserver = NotificationCenter.default.addObserver(
@@ -68,11 +74,15 @@ final class MovieView: AVPlayerView {
         setAccessibilityLabel(url.lastPathComponent)
     }
 
-    func stop() {
+    func stop(keepingFrame: Bool = false) {
         statusObservation = nil
+        displayObservation = nil
         if let failureObserver { NotificationCenter.default.removeObserver(failureObserver) }
         failureObserver = nil
         player?.pause()
+        setAccessibilityLabel(nil)
+        controlsStyle = keepingFrame ? .none : .floating
+        guard !keepingFrame else { return }
         player?.replaceCurrentItem(with: nil)
         player = nil
         source = nil

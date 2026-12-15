@@ -829,9 +829,9 @@ enum RenderPreviews {
         try Data("invalid".utf8).write(to: broken)
         Preferences().save(to: .standard)
         let viewer = ViewerController()
+        var view: MovieView { viewer.movie }
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
-            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.movieFailed(line: #line) }
@@ -983,24 +983,29 @@ enum RenderPreviews {
         print("Verified movie playback, automatic and manual refresh, thumbnail motion, Rows sizing and recovery.")
     }
 
-    /// Ensures Space controls playback and arrows navigate from the player and a focused control, preserving sidebar state.
+    /// Ensures navigation retains the last picture until a photo or the next movie's first frame is ready.
     private static func verifyMovieNavigation(fixture: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let movie = folder.appendingPathComponent("a.mp4")
         let next = folder.appendingPathComponent("b.png")
-        let previous = folder.appendingPathComponent("c.png")
+        let previous = folder.appendingPathComponent("e.png")
+        let second = folder.appendingPathComponent("c.mp4")
+        let third = folder.appendingPathComponent("d.mov")
         try FileManager.default.copyItem(
             at: URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/long-gop.mp4"), to: movie)
         try FileManager.default.copyItem(at: fixture, to: next)
         try FileManager.default.copyItem(at: fixture, to: previous)
+        try FileManager.default.copyItem(at: movie, to: second)
+        try FileManager.default.copyItem(
+            at: URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov"), to: third)
         Preferences(galleryLayout: .rows).save(to: .standard)
         let store = ImageStore()
         let viewer = ViewerController(imageStore: store, automaticallyRefresh: false)
         defer { viewer.window?.close() }
+        var view: MovieView { viewer.movie }
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
-            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
             let info = toolbarControl(window, "Metadata") as? CapsuleButton
         else { throw PreviewError.movieFailed(line: #line) }
 
@@ -1034,10 +1039,14 @@ enum RenderPreviews {
             info.isEnabled, info.state == .on, info.toolTip == "Hide metadata",
             info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
+        guard let photo = canvas.image else { throw PreviewError.movieFailed(line: #line) }
         try press(123, in: window)
+        guard canvas.isLoading, !canvas.loadingBox.isHidden, !canvas.isHidden, canvas.image === photo,
+            !panel.isHidden, view.isHidden, !viewer.canTrashCurrentMedia
+        else { throw PreviewError.movieFailed(line: #line) }
         try waitUntil { !view.isHidden }
-        guard let player = view.player, let overlay = view.contentOverlayView,
-            canvas.isHidden, panel.isHidden, !info.isEnabled, info.state == .off,
+        guard let player = view.player, let overlay = view.contentOverlayView, view.isReadyForDisplay,
+            canvas.image == nil, canvas.isHidden, panel.isHidden, !info.isEnabled, info.state == .off,
             info.toolTip == "Show metadata", info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
 
@@ -1050,13 +1059,31 @@ enum RenderPreviews {
         player.play()
         try waitUntil { player.rate > 0 && player.currentTime().seconds > 0 }
         try control.focus(in: overlay)
+        let playing = view
         try press(123, in: window)
+        guard canvas.isLoading, !canvas.isHidden, panel.isHidden, !playing.isHidden, playing.isReadyForDisplay,
+            player.rate == 0, player.currentItem != nil
+        else { throw PreviewError.movieFailed(line: #line) }
         try waitUntil { window.title == previous.lastPathComponent && !canvas.isLoading && canvas.image != nil }
         guard control.keyCode == nil, player.currentItem == nil, view.isHidden, !canvas.isHidden,
             !panel.isHidden, info.isEnabled, info.state == .on,
             info.toolTip == "Hide metadata", info.accessibilityLabel() == info.toolTip
         else { throw PreviewError.movieFailed(line: #line) }
-        print("Verified native Space playback, arrow navigation from an AVKit subview, prefetch and metadata controls.")
+        try press(123, in: window)
+        try waitUntil { window.title == third.lastPathComponent && !view.isHidden }
+        let outgoing = view
+        try press(123, in: window)
+        // Skip a pending selection and reverse before the next player can deliver a frame.
+        try press(123, in: window)
+        try press(124, in: window)
+        guard window.title == second.lastPathComponent, !outgoing.isHidden, outgoing.isReadyForDisplay,
+            outgoing.player?.rate == 0, view.isHidden, !canvas.isHidden, !canvas.loadingBox.isHidden
+        else { throw PreviewError.movieFailed(line: #line) }
+        try waitUntil { !view.isHidden }
+        guard view.isReadyForDisplay, view.player?.rate == 0, outgoing.isHidden, outgoing.player == nil,
+            canvas.isHidden, !canvas.isLoading, window.title == second.lastPathComponent
+        else { throw PreviewError.movieFailed(line: #line) }
+        print("Verified native Space playback, arrow navigation, picture retention, prefetch and metadata controls.")
     }
 
     /// Ensures the three supplied movies appear under their own filters and play through the native viewer.
@@ -1074,8 +1101,8 @@ enum RenderPreviews {
         Preferences().save(to: .standard)
         let viewer = ViewerController(automaticallyRefresh: false)
         defer { viewer.window?.close() }
+        var view: MovieView { viewer.movie }
         guard let window = viewer.window, let root = window.contentView,
-            let view = descendants(root).compactMap({ $0 as? MovieView }).first,
             let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.missingWindow }
         viewer.open(folder)

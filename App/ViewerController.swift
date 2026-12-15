@@ -7,7 +7,8 @@ import UniformTypeIdentifiers
 final class ViewerController: NSWindowController, NSWindowDelegate {
     private var session = ViewingSession(preferences: Preferences(defaults: .standard))
     private let canvas = ImageCanvas()
-    private let movie = MovieView(frame: .zero)
+    private(set) var movie = MovieView(frame: .zero)
+    private var previousMovie = MovieView(frame: .zero)
     private let thumbnailLoader = ThumbnailLoader()
     private lazy var gallery = GalleryView(loader: thumbnailLoader)
     private let galleryButton = CapsuleButton()
@@ -186,16 +187,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         window.toolbar = toolbar
 
         let workspace = NSView()
-        for view in [canvas, movie, gallery] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            workspace.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.leadingAnchor.constraint(equalTo: workspace.leadingAnchor),
-                view.trailingAnchor.constraint(equalTo: workspace.trailingAnchor),
-                view.topAnchor.constraint(equalTo: workspace.topAnchor),
-                view.bottomAnchor.constraint(equalTo: workspace.bottomAnchor),
-            ])
-        }
+        // The transparent canvas can show its loading box over either player's last frame.
+        for view in [previousMovie, movie, canvas, gallery] { pin(view, in: workspace) }
+        previousMovie.isHidden = true
         let content = NSStackView(views: [workspace, metadataPanel])
         content.orientation = .horizontal
         content.alignment = .top
@@ -248,6 +242,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         canvas.zoomChanged = { [weak self] in self?.updateZoomStatus() }
         canvas.navigate = { [weak self] delta in self?.navigate(delta) }
         movie.navigate = canvas.navigate
+        previousMovie.navigate = canvas.navigate
         canvas.modeChanged = { [weak self] mode in self?.display.selectedIndex = mode == .fit ? 0 : 1 }
         gallery.selectionChanged = { [weak self] url in
             guard let self else { return }
@@ -716,7 +711,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             updateStatus()
             return
         }
-        if movie.isActive { movie.stop() }
+        if !movie.isHidden {
+            // Keep only the last displayed frame, even when several loads are skipped in a row.
+            movie.stop(keepingFrame: true)
+            swap(&movie, &previousMovie)
+        } else if movie.isActive {
+            movie.stop()
+        }
         let currentRequest = request
         guard let url = session.selectedURL ?? (reloadingOpenedImage ? openedURL : nil) else {
             showNoSelection()
@@ -787,14 +788,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     private func loadMovie(at url: URL, access: FileAccess) {
-        canvas.image = nil
         canvas.showLoading(filename: url.lastPathComponent)
         loadTask = Task { [weak self] in
             await self?.movie.prepare(
                 at: url, access: access,
                 ready: { [weak self] in
                     guard let self else { return }
-                    self.canvas.hideLoading()
+                    self.canvas.image = nil
                     self.updateStatus()
                     self.prefetchNeighbor()
                 },
@@ -857,7 +857,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     private func updateSurfaces(focus: Bool) {
-        // The canvas owns loading and error messages until the player has a playable video track.
+        if !previousMovie.isHidden && (galleryVisible || !canvas.isLoading) {
+            previousMovie.isHidden = true
+            previousMovie.stop()
+        }
+        // The canvas owns loading and error messages until the first video frame is ready.
         let surface: NSView = galleryVisible ? gallery : (movie.isActive && !canvas.isLoading ? movie : canvas)
         // Status changes on the same surface must leave focus in controls such as the thumbnail slider.
         guard focus || surface.isHidden else { return }
@@ -877,7 +881,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         parentFolder.isEnabled = canOpenParentFolder
         display.isEnabled = imageControlsEnabled
         info.isEnabled = imageControlsEnabled
-        metadataPanel.isHidden = !info.isEnabled || !session.sidebarVisible
+        // Opening or closing the sidebar would resize the picture underneath the loading box.
+        if galleryVisible || !canvas.isLoading {
+            metadataPanel.isHidden = !info.isEnabled || !session.sidebarVisible
+        }
         info.state = metadataPanel.isHidden ? .off : .on
         info.setLabel(metadataPanel.isHidden ? "Show metadata" : "Hide metadata")
         refresh.isEnabled = canRefresh
