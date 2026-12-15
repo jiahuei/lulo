@@ -2,7 +2,7 @@
 
 Follow this guide from a fresh MacBook to a tested, signed Lulo release. Run Terminal commands from the repository root unless a step says otherwise. Check an item only after completing it; record the source commit, macOS/Xcode versions, app version/build, and test results for each release.
 
-Apple references were checked on **2026-11-13**. Recheck their requirements before submitting. This document describes release work still to perform; CI produces development previews and does not publish to the Mac App Store.
+Apple references were checked on **2026-11-13** and Xcode setup was reviewed on **2026-12-15**. Recheck Apple's requirements before submitting. This document describes release work still to perform; CI produces development previews and does not publish to the Mac App Store.
 
 ## 1. Understand the starting point
 
@@ -10,7 +10,7 @@ Apple references were checked on **2026-11-13**. Recheck their requirements befo
 | --- | --- | --- |
 | App | AppKit app for macOS 14+, Apple Silicon and Intel | Test both architectures and the minimum supported OS |
 | Build | `Lulo.xcodeproj`, shared `Lulo` scheme, local Swift package | Use the root project and run package tests separately |
-| CI toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2 | Match it for development; check upload eligibility before release |
+| CI toolchain | Xcode 16.4 (16F6), Apple Swift 6.1.2 | Use the Mac App Store version for local checks or match CI with Xcode 16.4 |
 | Identity | `com.jiahuei.Lulo`, automatic signing, no team committed | Confirm ownership and select your team locally |
 | Version | `0.1.0` / `1`, hardcoded in `App/Info.plist` | Set the release version and a fresh build number |
 | Icon | Loupe artwork in `App/Assets.xcassets/AppIcon.appiconset` | Verify the existing icon in the archive and installed app |
@@ -22,26 +22,33 @@ Apple references were checked on **2026-11-13**. Recheck their requirements befo
 ## 2. Set up the MacBook
 
 - [ ] Check **Apple menu > About This Mac** for the model, chip, and macOS version. Back up before upgrading and leave room for Xcode, build products, and archives.
-- [ ] Choose a macOS version supported by the intended Xcode using [Apple's compatibility table](https://developer.apple.com/xcode/system-requirements/). Lulo can run on macOS 14, but Xcode 16.4 requires macOS Sequoia 15.3 or later within its supported host range (currently through Tahoe 26.1.x). A newer Mac/OS may require a newer Xcode; do not assume the CI pin runs on every newer macOS.
-- [ ] Download **Xcode 16.4** from [Apple Developer Downloads](https://developer.apple.com/download/all/) to reproduce CI. Expand the `.xip`, move the app into `/Applications`, and name it `Xcode_16.4.app` for the commands below. The Mac App Store normally supplies the current Xcode, not this pinned version. Command Line Tools alone are insufficient.
-- [ ] Open that Xcode once, accept its license, and finish installing required components. Lulo needs macOS support; no iOS simulator is needed.
-- [ ] In Terminal, select and verify the full installation:
+- [ ] Choose one full Xcode installation using [Apple's compatibility table](https://developer.apple.com/xcode/system-requirements/). Lulo runs on macOS 14 or later, but Xcode has its own host requirements. Command Line Tools alone are insufficient.
+  - For **local development and release checks**, use [Xcode from the Mac App Store](https://apps.apple.com/app/xcode/id497799835) at `/Applications/Xcode.app`. Xcode 27.3 requires macOS 26.6 or later and a Mac with an M1 chip or later. If your Mac cannot run the Store version, choose a compatible release from [Apple Developer Downloads](https://developer.apple.com/download/all/).
+  - To **match the CI toolchain** on macOS 15.3 through 26.1.x, download Xcode 16.4 from Apple Developer Downloads. Expand the `.xip` and move the app to `/Applications/Xcode_16.4.app`. On newer systems, use the PR's CI run for the Xcode 16.4 results.
+- [ ] Open the chosen Xcode once, accept its license, and install the required macOS components. You can skip the iOS simulator.
+- [ ] In Terminal, run the command for your installation to [select Xcode for the current shell](https://developer.apple.com/documentation/xcode/configuring-command-line-tools-settings).
+
+| Xcode                | Swift | macOS SDK | Terminal command                                                       |
+| -------------------- | ----- | --------- | ---------------------------------------------------------------------- |
+| 27.3 (Mac App Store) | 6.4   | 27.3      | `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`      |
+| 16.4 (16F6, CI)      | 6.1.2 | 15.5      | `export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer` |
+
+Adjust the path if you installed Xcode elsewhere. `DEVELOPER_DIR` overrides the system default from `xcode-select`. Repeat the chosen command in each new shell or run `unset DEVELOPER_DIR` to return to the default.
+
+- [ ] Verify the selected tools and record the versions before running section 3 in the same shell.
 
 ```sh
-unset DEVELOPER_DIR
-sudo xcode-select --switch /Applications/Xcode_16.4.app/Contents/Developer
-sudo xcodebuild -runFirstLaunch
-export DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer
-xcode-select -p
 xcodebuild -version
 swift --version
 xcodebuild -showsdks
 git --version
 ```
 
-Expect Xcode **16.4 / 16F6**, Apple Swift **6.1.2**, and a macOS SDK. `DEVELOPER_DIR` overrides `xcode-select`; set it in each new shell when reproducing CI, and change or unset it deliberately when switching Xcode. Swift Package Manager and Git come with Xcode. Lulo has no external package dependencies; Homebrew and CocoaPods are unnecessary.
+[macOS CI](.github/workflows/macos.yml) selects Xcode 16.4 on `macos-15`. You can run the same checks with Xcode 27.3, but differences in the Swift compiler, formatter, and macOS SDK can change diagnostics and build results. Record local results separately from CI results for the same commit. Resolve compatibility issues through a PR.
 
-If your Mac cannot run the pinned Xcode, install a compatible released Xcode and record that difference. Run all checks with it, resolve compatibility issues through a PR, and retain the pinned CI result as separate evidence. Before uploading, consult Apple's [upload toolchain table](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) and [upcoming requirements](https://developer.apple.com/news/upcoming-requirements/). The April 2026 SDK 26 requirement lists iOS/iPadOS, tvOS, visionOS, and watchOS; do not apply it to macOS by assumption. Use an eligible released Xcode and rerun verification if it differs from development.
+Swift Package Manager and Git come with Xcode. Lulo has no external package dependencies and needs neither Homebrew nor CocoaPods.
+
+Before uploading, check the macOS row in Apple's [upload toolchain table](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/) and review [upcoming requirements](https://developer.apple.com/news/upcoming-requirements/). Use an eligible released Xcode and rerun section 3 with the version you use to archive.
 
 - [ ] Install **Node.js 24** from [Node.js downloads](https://nodejs.org/en/download) for the repository's documentation and PR-comment checks. Verify `node --version` reports `v24.x` and `npm --version` succeeds. Node is not needed to run or archive Lulo.
 
@@ -59,7 +66,7 @@ git switch -c chore/prepare-app-store-release
 
 For an existing checkout, preserve local work and update a clean `main` with `git pull --ff-only` before creating a preparation branch. Read [QUICKSTART.md](QUICKSTART.md), [product behavior](docs/PRODUCT.md), and [conventions](docs/CONVENTIONS.md) before making release changes.
 
-- [ ] Run the checks matching [macOS CI](.github/workflows/macos.yml), in this order:
+- [ ] Run the following checks in CI order with the Xcode selected in section 2.
 
 ```sh
 swift format lint --strict --recursive Package.swift Sources Tests App tools
@@ -86,7 +93,7 @@ git diff --check
 
 The first Prettier run needs npm registry access. Format only changed files with the pinned tool; do not reformat unrelated files to resolve a pre-existing failure.
 
-- [ ] Open `Lulo.xcodeproj`, select the **Lulo** scheme and **My Mac**, and run with **Command-R**. For sandbox testing select a local signing identity/team under the target's **Signing & Capabilities**, preserving `App/Lulo.entitlements`. You can also launch the ad-hoc signed Release app produced above. Paid membership is needed for store distribution, not the unsigned build or package tests.
+- [ ] Open `Lulo.xcodeproj` in the same Xcode you used in Terminal, select the **Lulo** scheme and **My Mac**, and run with **Command-R**. For sandbox testing select a local signing identity/team under the target's **Signing & Capabilities**, preserving `App/Lulo.entitlements`. You can also launch the ad-hoc signed Release app produced above. Paid membership is needed for store distribution, not the unsigned build or package tests.
 - [ ] Complete [the interactive macOS checklist](docs/MACOS-VERIFICATION.md). Include Finder opening, folder permission grant/refusal, navigation, gallery, filters, external file changes, corrupt images, orientation/color/transparency, zoom, VoiceOver, and light/dark appearance. Test confirmed Trash and cancellation only with disposable images and verify recovery from Trash. Record failures and retest fixes.
 
 **Checkpoint:** the app compiles, both package test targets pass, native checks run, and a sandboxed app behaves correctly on the Mac. This is the development milestone; release preparation continues below.
