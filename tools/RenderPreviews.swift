@@ -1201,7 +1201,7 @@ enum RenderPreviews {
         duringTracking: (@MainActor @Sendable () -> Void)? = nil
     ) throws {
         guard let window = button.window else { throw PreviewError.missingWindow }
-        // Native tracking blocks this call; report a missing release instead of hanging the entire CI job.
+        // Native tracking can block this call. Report a missing release before the CI job times out.
         let description =
             "\(button.accessibilityLabel() ?? button.title) at \(point), release \(end ?? point), held \(duringTracking != nil)"
         let fail: @Sendable () -> Void = {
@@ -1220,6 +1220,9 @@ enum RenderPreviews {
             else { throw PreviewError.galleryFailed(line: #line) }
             return event
         }
+        // Resizing the window and switching layouts can move the toolbar before the next display pass.
+        // Resolve its constraints before converting button coordinates to window coordinates.
+        window.layoutIfNeeded()
         let down = try event(.leftMouseDown, at: point)
         let drag = try end.map { try event(.leftMouseDragged, at: $0) }
         let up = try event(.leftMouseUp, at: end ?? point)
@@ -1234,7 +1237,7 @@ enum RenderPreviews {
             }
         }
         if duringTracking != nil {
-            // Withhold mouse-up until AppKit enters its tracking loop, establishing the overlap deterministically.
+            // If AppKit tracks the press in a nested loop, run the toolbar update there before mouse-up.
             let complete: @MainActor @Sendable () -> Void = {
                 duringTracking?()
                 NSApp.postEvent(up, atStart: false)
@@ -1257,6 +1260,9 @@ enum RenderPreviews {
                 matching: .leftMouseDown, until: Date(), inMode: .default, dequeue: true)
         else { throw PreviewError.galleryFailed(line: #line) }
         NSApp.sendEvent(queued)
+        // AppKit can also return from mouse-down with the button still pressed.
+        // Run the same update before dispatching the queued release in the defer block.
+        if button.isHighlighted { timer?.fire() }
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
@@ -1774,8 +1780,15 @@ enum RenderPreviews {
             func readsDetails() -> Bool { galleryReadsDetails(gallery) }
             viewer.open(folder)
             let names = sort == .name ? ["a.png", "b.png", "c.png"] : ["c.png", "b.png", "a.png"]
-            try waitForGallery {
-                labels() == ["Album, folder"] + names && tiles().dropFirst().allSatisfy { $0.image != nil }
+            do {
+                try waitForGallery {
+                    labels() == ["Album, folder"] + names && tiles().dropFirst().allSatisfy { $0.image != nil }
+                }
+            } catch {
+                print("Early Gallery tiles (\(sort)): scan=\(gate.state), reading=\(readsDetails())")
+                print("Items=\(collection.numberOfItems(inSection: 0)), visible=\(collection.visibleItems().count)")
+                print("Labels=\(labels()), images=\(tiles().map { $0.image != nil }), failed=\(tiles().map(\.failed))")
+                throw error
             }
             guard gate.state.paused, !gate.state.finished, readsDetails(),
                 collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)]

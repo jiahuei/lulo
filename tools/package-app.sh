@@ -25,7 +25,9 @@ test -x "$app/Contents/MacOS/Lulo"
 test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconName' "$app/Contents/Info.plist")" = AppIcon
 icon_file=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIconFile' "$app/Contents/Info.plist")
 iconutil -c iconset "$app/Contents/Resources/${icon_file%.icns}.icns" -o "$extracted/AppIcon.iconset"
-lipo "$app/Contents/MacOS/Lulo" -verify_arch arm64 x86_64
+# Xcode 27's lipo treats a second architecture as another input file.
+lipo "$app/Contents/MacOS/Lulo" -verify_arch arm64
+lipo "$app/Contents/MacOS/Lulo" -verify_arch x86_64
 codesign --verify --deep --strict --verbose=2 "$app"
 codesign --display --entitlements - --xml "$app" > "$extracted/entitlements.plist"
 python3 - "$extracted/entitlements.plist" "$app/Contents/MacOS/Lulo" <<'PY'
