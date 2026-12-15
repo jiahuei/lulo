@@ -6,7 +6,7 @@ Adapted with minimal project-specific changes from [Talking Clock](https://githu
 
 ## Project Status and Layout
 
-Lulo is a native macOS 14+ image viewer. The app uses AppKit and a local Swift package, with Xcode 16.4 (16F6) / Apple Swift 6.1.2 pinned in `.github/workflows/macos.yml`. Product behavior is defined in `docs/PRODUCT.md`; interactive release checks are in `docs/MACOS-VERIFICATION.md`.
+Lulo is a native macOS 14+ image viewer. The app uses AppKit and a local Swift package, with Xcode 27.2 (27B52) / Apple Swift 6.4.2 pinned in `.github/workflows/macos.yml`. Product behavior is defined in `docs/PRODUCT.md`; interactive release checks are in `docs/MACOS-VERIFICATION.md`.
 
 - `README.md`: project purpose and current status.
 - `QUICKSTART.md`: available development checks.
@@ -99,7 +99,7 @@ The user's job as a senior software engineer is dependent on you implementing cl
 
 #### Local development environment
 
-- Use macOS 14+ and the pinned Xcode 16.4 / Swift 6.1.2 toolchain; see `QUICKSTART.md`.
+- Use macOS 26.6 or later for the pinned Xcode 27.2 / Swift 6.4.2 toolchain. Lulo still targets macOS 14+. See `QUICKSTART.md`.
 - Run development commands from the repository root; see `QUICKSTART.md` for available checks.
 - Run `swift test` on macOS for both package test targets.
 - Run the unsigned Lulo build and analysis command documented in `QUICKSTART.md`.
