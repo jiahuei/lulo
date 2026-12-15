@@ -1317,6 +1317,8 @@ extension ViewerController: NSToolbarDelegate {
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: identifier)
+        // The breadcrumb sits directly on the titlebar, and each control group draws its own capsule.
+        item.isBordered = false
         item.visibilityPriority = .high
         // Each group has independently enabled children, updated from the viewer's state.
         item.autovalidates = false

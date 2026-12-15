@@ -1388,7 +1388,7 @@ enum RenderPreviews {
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
-    /// Ensures Preview/Rows buttons select their layouts and preserve selection and alignment down to 720 pt.
+    /// Ensures Preview and Rows preserve selection and keep the custom toolbar items visible and borderless at 720 pt.
     private static func verifyD9Gallery(_ viewer: ViewerController, output: URL) throws {
         guard let window = viewer.window, let root = window.contentView,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
@@ -1442,14 +1442,12 @@ enum RenderPreviews {
                 slider.doubleValue = before
                 slider.sendAction(slider.action, to: slider.target)
                 guard abs(root.bounds.width - width) < 0.5 else { throw PreviewError.galleryFailed(line: #line) }
-                let required = ["Display", "Navigation", "Files", "Actions"]
-                guard
-                    window.toolbar?.visibleItems?.map({ $0.itemIdentifier.rawValue })
-                        .filter({ required.contains($0) }) == required
-                else {
+                let required = ["Breadcrumb", "Display", "Navigation", "Files", "Actions"]
+                let items = window.toolbar?.visibleItems?.filter { required.contains($0.itemIdentifier.rawValue) } ?? []
+                guard items.map({ $0.itemIdentifier.rawValue }) == required, items.allSatisfy({ !$0.isBordered }) else {
                     let widths =
                         window.toolbar?.items.map {
-                            "\($0.itemIdentifier.rawValue): fit=\($0.view?.fittingSize.width ?? 0), frame=\($0.view?.frame.width ?? 0)"
+                            "\($0.itemIdentifier.rawValue): bordered=\($0.isBordered), fit=\($0.view?.fittingSize.width ?? 0), frame=\($0.view?.frame.width ?? 0)"
                         } ?? []
                     FileHandle.standardError.write(Data("Toolbar layout: \(widths)\n".utf8))
                     throw PreviewError.galleryFailed(line: #line)
