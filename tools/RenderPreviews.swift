@@ -1777,8 +1777,15 @@ enum RenderPreviews {
             func readsDetails() -> Bool { galleryReadsDetails(gallery) }
             viewer.open(folder)
             let names = sort == .name ? ["a.png", "b.png", "c.png"] : ["c.png", "b.png", "a.png"]
-            try waitForGallery {
-                labels() == ["Album, folder"] + names && tiles().dropFirst().allSatisfy { $0.image != nil }
+            do {
+                try waitForGallery {
+                    labels() == ["Album, folder"] + names && tiles().dropFirst().allSatisfy { $0.image != nil }
+                }
+            } catch {
+                print("Early Gallery tiles (\(sort)): scan=\(gate.state), reading=\(readsDetails())")
+                print("Items=\(collection.numberOfItems(inSection: 0)), visible=\(collection.visibleItems().count)")
+                print("Labels=\(labels()), images=\(tiles().map { $0.image != nil }), failed=\(tiles().map(\.failed))")
+                throw error
             }
             guard gate.state.paused, !gate.state.finished, readsDetails(),
                 collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)]
