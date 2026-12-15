@@ -201,7 +201,7 @@ final class ImageCanvas: NSView {
     override func mouseUp(with event: NSEvent) { dragOrigin = nil }
 
     override func keyDown(with event: NSEvent) {
-        if let delta = event.horizontalArrowDelta {
+        if let delta = event.fileNavigationDelta {
             navigate?(delta)
         } else {
             super.keyDown(with: event)
