@@ -179,6 +179,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         sizeSlider.isContinuous = true
         sizeSlider.target = self
         sizeSlider.action = #selector(thumbnailSizeChanged)
+        breadcrumb.showParentFolder = { [weak self] in self?.openParentOfCurrentFolder() }
         breadcrumb.showGallery = { [weak self] in self?.setGalleryVisible(true) }
         makeBrowsePopover()
         let toolbar = NSToolbar(identifier: "Viewer")
@@ -1038,25 +1039,33 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    private var parentFolderURL: URL? {
+        guard let folder = folderAccess?.url.standardizedFileURL, folder.path != "/" else { return nil }
+        return folder.deletingLastPathComponent()
+    }
+
     var canOpenParentFolder: Bool {
         guard window?.attachedSheet == nil else { return false }
         guard galleryVisible else { return openedURL != nil || folderAccess != nil }
-        guard let url = folderAccess?.url else { return false }
-        return url.standardizedFileURL.path != "/"
+        return parentFolderURL != nil
     }
 
-    /// Moves up one level: from a file to its folder in Gallery, or from a folder to its parent.
+    /// Command-Up moves up one level. In the viewer that means showing the file's containing folder.
     @objc func openParentFolder() {
-        guard canOpenParentFolder else { return }
-        guard galleryVisible, let access = folderAccess else {
-            // Gallery already shows the file's folder and requests access to it when needed.
+        if galleryVisible {
+            openParentOfCurrentFolder()
+        } else if canOpenParentFolder {
             toggleGallery()
-            return
         }
+    }
+
+    /// The parent breadcrumb always names the folder above the current folder, even in the viewer.
+    private func openParentOfCurrentFolder() {
+        guard window?.attachedSheet == nil, let access = folderAccess, let parentURL = parentFolderURL else { return }
         if let parent = access.parentAccess {
             browseFolder(parent, selecting: access.url)
         } else {
-            requestFolder(access.url.deletingLastPathComponent().standardizedFileURL, for: .parent)
+            requestFolder(parentURL, for: .parent)
         }
     }
 
@@ -1219,7 +1228,7 @@ extension ViewerController {
         status.textColor = session.preferences.blurredBackground ? Theme.textPrimary : Theme.textSecondary
         zoomLabel.textColor = status.textColor
         breadcrumb.update(
-            file: session.selectedURL ?? openedURL, authorizedFolder: folderAccess?.url,
+            file: session.selectedURL ?? openedURL, authorizedFolder: folderAccess?.url, parentFolder: parentFolderURL,
             gallery: galleryVisible, windowWidth: width)
         let items = window?.toolbar?.items ?? []
         let groups = items.filter {
