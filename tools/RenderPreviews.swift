@@ -70,48 +70,37 @@ enum RenderPreviews {
         try capture(window, to: output.appendingPathComponent("metadata-compact-dark.png"))
         try verifyLoadingOverlay(window, output: output)
         FileHandle.standardError.write(Data("Checking D9 Sort & Filter popover.\n".utf8))
-        if let browse = toolbarControl(window, "Browse")
-            as? NSButton
-        {
-            browse.performClick(nil)
-            settle()
-            if let popover = app.windows.first(where: { $0 !== window && $0.isVisible && $0.contentView != nil }) {
-                try capture(popover, to: output.appendingPathComponent("browse-dark.png"))
-                try verifyFilterCheckboxes(popover: popover, viewer: window)
-                try capture(popover, to: output.appendingPathComponent("browse-selected-dark.png"))
-                try capture(window, to: output.appendingPathComponent("filter-badge-dark.png"), activate: false)
-                browse.performClick(nil)
-                settle()
-                guard let canvas = descendants(window.contentView!).compactMap({ $0 as? ImageCanvas }).first,
-                    canvas.image == nil,
-                    let clear = descendants(canvas).compactMap({ $0 as? NSButton })
-                        .first(where: { $0.title == "Clear Filters" && !$0.isHidden })
-                else {
-                    throw PreviewError.filterDidNotApply
-                }
-                // Empty-state copy must use the available canvas width beside the metadata panel.
-                guard
-                    let title = descendants(canvas).compactMap({ $0 as? NSTextField })
-                        .first(where: { $0.stringValue == "No files match the current filters." }),
-                    let textHeight = title.cell?.cellSize(
-                        forBounds: NSRect(
-                            x: 0, y: 0, width: title.bounds.width, height: .greatestFiniteMagnitude)
-                    ).height,
-                    title.bounds.height + 1 >= textHeight,
-                    canvas.bounds.contains(canvas.convert(title.bounds, from: title)),
-                    canvas.bounds.contains(canvas.convert(clear.bounds, from: clear))
-                else { throw PreviewError.clippedCanvas }
-                try capture(window, to: output.appendingPathComponent("filtered-empty-dark.png"))
-                clear.performClick(nil)
-                let restoredDeadline = Date().addingTimeInterval(15)
-                while canvas.image == nil && Date() < restoredDeadline { settle() }
-                guard canvas.image != nil else { throw PreviewError.filterDidNotClear }
-            } else {
-                throw PreviewError.missingPopover
-            }
-        } else {
-            throw PreviewError.missingFilterControls
+        let (browse, popover, _) = try openFilterPopover(in: window)
+        try capture(popover, to: output.appendingPathComponent("browse-dark.png"))
+        try verifyFilterCheckboxes(popover: popover, viewer: window)
+        try capture(popover, to: output.appendingPathComponent("browse-selected-dark.png"))
+        try capture(window, to: output.appendingPathComponent("filter-badge-dark.png"), activate: false)
+        browse.performClick(nil)
+        settle()
+        guard let canvas = descendants(window.contentView!).compactMap({ $0 as? ImageCanvas }).first,
+            canvas.image == nil,
+            let clear = descendants(canvas).compactMap({ $0 as? NSButton })
+                .first(where: { $0.title == "Clear Filters" && !$0.isHidden })
+        else {
+            throw PreviewError.filterDidNotApply
         }
+        // Empty-state copy must use the available canvas width beside the metadata panel.
+        guard
+            let title = descendants(canvas).compactMap({ $0 as? NSTextField })
+                .first(where: { $0.stringValue == "No files match the current filters." }),
+            let textHeight = title.cell?.cellSize(
+                forBounds: NSRect(
+                    x: 0, y: 0, width: title.bounds.width, height: .greatestFiniteMagnitude)
+            ).height,
+            title.bounds.height + 1 >= textHeight,
+            canvas.bounds.contains(canvas.convert(title.bounds, from: title)),
+            canvas.bounds.contains(canvas.convert(clear.bounds, from: clear))
+        else { throw PreviewError.clippedCanvas }
+        try capture(window, to: output.appendingPathComponent("filtered-empty-dark.png"))
+        clear.performClick(nil)
+        let restoredDeadline = Date().addingTimeInterval(15)
+        while canvas.image == nil && Date() < restoredDeadline { settle() }
+        guard canvas.image != nil else { throw PreviewError.filterDidNotClear }
         try verifyArrowNavigation(viewer, output: output)
         try verifyCachedNavigation(fixture: fixture)
         try verifyObsoleteFolderScan(fixture: fixture)
@@ -187,7 +176,12 @@ enum RenderPreviews {
     /// Ensures tiny icons, thin panoramas and minimum zoom paint at both raster scales without invalid corners.
     private static func verifySmallCanvasImages() throws {
         let canvas = ImageCanvas(frame: NSRect(x: 0, y: 0, width: 1000, height: 700))
-        for (width, height, mode) in [(2, 2, "actual"), (10000, 20, "fit"), (100, 100, "minimum")] {
+        // Zoom uses backing pixels. At 1%, keep the fixture one point wide even when the host
+        // display is 2x, so the 1x bitmap still has a full pixel to sample.
+        let minimumZoomSide = Int(canvas.convertToBacking(NSSize(width: 100, height: 100)).width)
+        for (width, height, mode) in [
+            (2, 2, "actual"), (10000, 20, "fit"), (minimumZoomSide, minimumZoomSide, "minimum"),
+        ] {
             canvas.image = try solidImage(width: width, height: height)
             canvas.resetZoom(to: mode == "actual" ? .actualSize : .fit)
             if mode == "minimum" {
@@ -195,6 +189,7 @@ enum RenderPreviews {
             }
             let rect = canvas.displayedImageRect
             guard min(rect.width, rect.height) < 6 else { throw PreviewError.clippedCanvas }
+            if mode == "minimum", rect.size != NSSize(width: 1, height: 1) { throw PreviewError.clippedCanvas }
             for scale in [1, 2] {
                 guard
                     let context = CGContext(
@@ -210,7 +205,7 @@ enum RenderPreviews {
                 NSGraphicsContext.restoreGraphicsState()
                 guard let image = context.makeImage(),
                     let center = NSBitmapImageRep(cgImage: image).colorAt(x: 500 * scale, y: 350 * scale),
-                    // A subpixel image can cover far less than one raster pixel.
+                    // A centered one-point image can straddle four pixels.
                     center.alphaComponent > 0
                 else { throw PreviewError.smallImageFailed(mode: mode, scale: scale, rect: rect) }
             }
@@ -278,8 +273,7 @@ enum RenderPreviews {
         guard let window = viewer.window, let root = window.contentView,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first,
-            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
-            let browse = toolbarControl(window, "Browse") as? NSButton
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first
         else { throw PreviewError.galleryFailed(line: #line) }
         defer { window.close() }
         viewer.open(first)
@@ -297,11 +291,10 @@ enum RenderPreviews {
             throw PreviewError.galleryFailed(line: #line)
         }
         let originalCaption = caption.stringValue
-        browse.performClick(nil)
-        settle()
-        guard let buttons = popoverButtons(besides: window), let descending = buttons["Descending"],
-            let oneStar = buttons["1 Star"]
-        else { throw PreviewError.missingPopover }
+        let (browse, _, buttons) = try openFilterPopover(in: window)
+        guard let descending = buttons["Descending"], let oneStar = buttons["1 Star"] else {
+            throw PreviewError.missingFilterControls(line: #line)
+        }
         descending.performClick(nil)
         guard poster.image === original, caption.stringValue == originalCaption,
             collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)]
@@ -636,13 +629,8 @@ enum RenderPreviews {
             try waitUntil { thumbnailsReady() }
         }
         // The existing filter controls must affect both views, including recovery from no matches.
-        guard
-            let browse = toolbarControl(window, "Browse")
-                as? NSButton
-        else { throw PreviewError.galleryFailed(line: #line) }
-        browse.performClick(nil)
-        settle()
-        guard let buttons = popoverButtons(besides: window), let fiveStars = buttons["5 Stars"],
+        let (browse, _, buttons) = try openFilterPopover(in: window)
+        guard let fiveStars = buttons["5 Stars"],
             let fourStars = buttons["4 Stars"], let jpeg = buttons["JPEG"], let png = buttons["PNG"]
         else { throw PreviewError.galleryFailed(line: #line) }
         fiveStars.performClick(nil)
@@ -864,7 +852,7 @@ enum RenderPreviews {
             else { throw PreviewError.movieFailed(line: #line) }
             control.removeFromSuperview()
             guard let unrated = try filterCheckboxes(window)["Unrated / 0 Stars"] else {
-                throw PreviewError.missingFilterControls
+                throw PreviewError.missingFilterControls(line: #line)
             }
             setFilter(unrated)
             guard !view.isHidden, view.player?.currentItem === item else { throw PreviewError.movieFailed(line: #line) }
@@ -1111,7 +1099,9 @@ enum RenderPreviews {
             return tiles.count == names.count && tiles.allSatisfy { $0.isMovie && $0.image != nil }
         }
         let buttons = try filterCheckboxes(window)
-        guard let mp4 = buttons["MP4"], let mov = buttons["MOV"] else { throw PreviewError.missingFilterControls }
+        guard let mp4 = buttons["MP4"], let mov = buttons["MOV"] else {
+            throw PreviewError.missingFilterControls(line: #line)
+        }
         setFilter(mp4)
         try waitForGallery { galleryTiles(collection).map(\.filename) == [names[0]] }
         setFilter(mov)
@@ -1150,14 +1140,10 @@ enum RenderPreviews {
         viewer.showRows()
         try checkPortrait(at: 0)
 
-        guard let browse = toolbarControl(window, "Browse") as? NSButton else {
-            throw PreviewError.missingFilterControls
-        }
-        browse.performClick(nil)
-        settle()
-        guard let buttons = popoverButtons(besides: window), let descending = buttons["Descending"],
+        let (browse, _, buttons) = try openFilterPopover(in: window)
+        guard let descending = buttons["Descending"],
             let ascending = buttons["Ascending"], let png = buttons["PNG"]
-        else { throw PreviewError.missingPopover }
+        else { throw PreviewError.missingFilterControls(line: #line) }
         descending.performClick(nil)
         try checkPortrait(at: 2)
         png.performClick(nil)
@@ -1507,7 +1493,7 @@ enum RenderPreviews {
             let canvas = descendants(viewer.contentView!).compactMap({ $0 as? ImageCanvas }).first,
             let browse = toolbarControl(viewer, "Browse")
                 as? NSButton
-        else { throw PreviewError.missingFilterControls }
+        else { throw PreviewError.missingFilterControls(line: #line) }
         for choices in descendants(popover.contentView!).compactMap({ $0 as? ButtonChoices }) {
             let original = choices.selectedIndex
             for button in choices.buttons {
@@ -1530,7 +1516,7 @@ enum RenderPreviews {
             (choices + [clear]).allSatisfy({
                 popover.contentView!.bounds.contains($0.convert($0.bounds, to: popover.contentView))
             })
-        else { throw PreviewError.missingFilterControls }
+        else { throw PreviewError.missingFilterControls(line: #line) }
         unrated.performClick(nil)
         fiveStars.performClick(nil)
         png.performClick(nil)
@@ -2099,28 +2085,34 @@ enum RenderPreviews {
         print("Verified a failed refresh after the listing stops reading details and a retry completes the scan.")
     }
 
-    /// The open Sort & Filter popover's buttons by title. The popover is the window with its rating checkboxes.
-    private static func popoverButtons(besides window: NSWindow) -> [String: NSButton]? {
-        for candidate in NSApp.windows where candidate !== window && candidate.isVisible {
-            guard let content = candidate.contentView else { continue }
-            let buttons = descendants(content).compactMap { $0 as? NSButton }
-            if buttons.contains(where: { $0.title == "5 Stars" }) {
-                return Dictionary(buttons.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
-            }
+    /// Click once and wait for the rating controls, since the permission sheet can still be relinquishing focus.
+    private static func openFilterPopover(in window: NSWindow, line: Int = #line) throws -> (
+        browse: NSButton, popover: NSWindow, buttons: [String: NSButton]
+    ) {
+        try focusForKeyEvents(window, line: line)
+        guard let browse = toolbarControl(window, "Browse") as? NSButton else {
+            throw PreviewError.missingBrowseButton(line: line)
         }
-        return nil
+        browse.performClick(nil)
+        let deadline = Date().addingTimeInterval(5)
+        repeat {
+            settle()
+            for candidate in NSApp.windows where candidate !== window && candidate.isVisible {
+                guard let content = candidate.contentView else { continue }
+                let buttons = descendants(content).compactMap { $0 as? NSButton }
+                guard buttons.contains(where: { $0.title == "5 Stars" }) else { continue }
+                let byTitle = Dictionary(buttons.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+                return (browse, candidate, byTitle)
+            }
+        } while Date() < deadline
+        throw PreviewError.missingPopover(line: line)
     }
 
-    /// Opens Sort & Filter once to find the checkboxes. They keep the controller as their target after it closes.
-    private static func filterCheckboxes(_ window: NSWindow) throws -> [String: NSButton] {
-        guard let browse = toolbarControl(window, "Browse") as? NSButton else {
-            throw PreviewError.missingFilterControls
-        }
+    /// The checkboxes keep the controller as their target after the popover closes.
+    private static func filterCheckboxes(_ window: NSWindow, line: Int = #line) throws -> [String: NSButton] {
+        let (browse, popover, buttons) = try openFilterPopover(in: window, line: line)
         browse.performClick(nil)
-        settle()
-        guard let buttons = popoverButtons(besides: window) else { throw PreviewError.missingFilterControls }
-        browse.performClick(nil)
-        settle()
+        try waitUntil(line: line) { !popover.isVisible }
         return buttons
     }
 
@@ -2167,7 +2159,7 @@ enum RenderPreviews {
                 gate.state.finished && collection.numberOfItems(inSection: 0) == 4 && !galleryReadsDetails(gallery)
             }
             guard let fiveStars = try filterCheckboxes(window)["5 Stars"] else {
-                throw PreviewError.missingFilterControls
+                throw PreviewError.missingFilterControls(line: #line)
             }
             viewer.open(folder.appendingPathComponent(name))
             // The scan has listed the files while the image's entry was still a placeholder.
@@ -2226,7 +2218,7 @@ enum RenderPreviews {
         let boxes = try filterCheckboxes(window)
         guard let fiveStars = boxes["5 Stars"], let zeroStars = boxes["Unrated / 0 Stars"], let jpeg = boxes["JPEG"]
         else {
-            throw PreviewError.missingFilterControls
+            throw PreviewError.missingFilterControls(line: #line)
         }
         // The filters apply before the decode finishes, so other.png must leave the canvas at once.
         viewer.open(five)
@@ -2363,13 +2355,8 @@ enum RenderPreviews {
             }
         }
         // A filtered-out single file must reappear when its refreshed rating now matches.
-        guard
-            let browse = toolbarControl(window, "Browse")
-                as? NSButton
-        else { throw PreviewError.refreshFailed(line: #line) }
-        browse.performClick(nil)
-        settle()
-        guard let buttons = popoverButtons(besides: window), let fiveStars = buttons["5 Stars"],
+        let (browse, _, buttons) = try openFilterPopover(in: window)
+        guard let fiveStars = buttons["5 Stars"],
             let clearFilters = buttons["Clear Filters"]
         else { throw PreviewError.refreshFailed(line: #line) }
         fiveStars.performClick(nil)
@@ -2627,7 +2614,10 @@ enum RenderPreviews {
     private enum PreviewError: Error {
         case displayToggleFailed
         case smallImageFailed(mode: String, scale: Int, rect: CGRect)
-        case missingWindow, imageDidNotLoad, captureFailed, clippedCanvas, missingPopover
+        case missingWindow, imageDidNotLoad, captureFailed, clippedCanvas
+        case missingBrowseButton(line: Int)
+        case missingPopover(line: Int)
+        case missingFilterControls(line: Int)
         case timedOut(line: Int)
         case galleryFailed(line: Int)
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
@@ -2635,7 +2625,7 @@ enum RenderPreviews {
         case trashFailed
         case movieFailed(line: Int)
         case refreshFailed(line: Int)
-        case missingFilterControls, filterDidNotApply, filterDidNotClear, navigationFailed
+        case filterDidNotApply, filterDidNotClear, navigationFailed
         case loadingOverlayFailed(line: Int)
     }
 }
