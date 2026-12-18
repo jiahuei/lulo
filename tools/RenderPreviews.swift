@@ -2235,13 +2235,16 @@ enum RenderPreviews {
                 && descendants(canvas).compactMap { $0 as? NSTextField }
                     .contains { $0.stringValue == "No files match the current filters." }
         }
-        viewer.open(other)
-        try waitForSingleFile(in: window) { shows("other.png") }
+        // Collect the checkboxes before the first direct open shows the folder-access sheet.
+        // Cancelling that sheet returns key focus to the viewer late,
+        // and the focus change can dismiss the transient popover before the rating controls are found.
         let boxes = try filterCheckboxes(window)
         guard let fiveStars = boxes["5 Stars"], let zeroStars = boxes["Unrated / 0 Stars"], let jpeg = boxes["JPEG"]
         else {
             throw PreviewError.missingFilterControls(line: #line)
         }
+        viewer.open(other)
+        try waitForSingleFile(in: window) { shows("other.png") }
         // The filters apply before the decode finishes, so other.png must leave the canvas at once.
         viewer.open(five)
         setFilter(fiveStars)
