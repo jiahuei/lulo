@@ -55,7 +55,7 @@ final class RatingChip: NSTextField {
 final class BreadcrumbView: NSView {
     let rating = RatingChip()
     private let symbol = NSImageView()
-    private let parent = NSTextField(labelWithString: "")
+    private let parent = NSButton()
     private let parentSlash = NSTextField(labelWithString: "/")
     private let folder = NSButton()
     private let folderLabel = NSTextField(labelWithString: "")
@@ -63,6 +63,7 @@ final class BreadcrumbView: NSView {
     private let filename = NSTextField(labelWithString: "")
     private let row = NSStackView()
     private var folderWidth: NSLayoutConstraint?
+    var showParentFolder: (() -> Void)?
     var showGallery: (() -> Void)?
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -72,21 +73,25 @@ final class BreadcrumbView: NSView {
         symbol.image = Theme.symbol("folder", size: 12, weight: .regular)
         symbol.contentTintColor = Theme.textTertiary
         symbol.setAccessibilityElement(false)
-        folder.isBordered = false
+        for button in [parent, folder] {
+            button.isBordered = false
+            button.lineBreakMode = .byTruncatingTail
+            button.contentTintColor = Theme.textSecondary
+            button.target = self
+        }
+        parent.identifier = .init("BreadcrumbParent")
+        parent.font = .systemFont(ofSize: 13)
+        parent.action = #selector(openParent)
+        parent.toolTip = "Open parent folder"
         folder.font = .systemFont(ofSize: 13, weight: .medium)
         folderLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         folderLabel.textColor = Theme.textPrimary
         folderLabel.lineBreakMode = .byTruncatingTail
-        folder.lineBreakMode = .byTruncatingTail
-        folder.target = self
         folder.action = #selector(openGallery)
         folder.toolTip = "Show gallery"
         filename.font = .systemFont(ofSize: 13, weight: .semibold)
         filename.lineBreakMode = .byTruncatingMiddle
         filename.textColor = Theme.textPrimary
-        parent.font = .systemFont(ofSize: 13)
-        parent.lineBreakMode = .byTruncatingTail
-        parent.textColor = Theme.textSecondary
         parentSlash.textColor = Theme.textTertiary
         fileSlash.textColor = Theme.textTertiary
         rating.identifier = .init("BreadcrumbRating")
@@ -114,19 +119,19 @@ final class BreadcrumbView: NSView {
         folderWidth = folder.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.5)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func update(file: URL?, authorizedFolder: URL?, gallery: Bool, windowWidth: CGFloat) {
+    func update(file: URL?, authorizedFolder: URL?, parentFolder: URL?, gallery: Bool, windowWidth: CGFloat) {
         let hasFolder = authorizedFolder != nil
         let narrow = windowWidth < 1000
         folderWidth?.isActive = hasFolder && !gallery && file != nil
         symbol.isHidden = !hasFolder
-        parent.isHidden = !hasFolder || narrow
+        parent.isHidden = parentFolder == nil || narrow
         parentSlash.isHidden = parent.isHidden
-        parent.stringValue = authorizedFolder?.deletingLastPathComponent().lastPathComponent ?? ""
+        parent.title = parentFolder?.lastPathComponent ?? ""
+        parent.setAccessibilityLabel("Open parent folder, \(parent.title)")
         folder.isHidden = !hasFolder || gallery
         folderLabel.isHidden = !hasFolder || !gallery
         folder.title = authorizedFolder?.lastPathComponent ?? ""
         folderLabel.stringValue = folder.title
-        folder.contentTintColor = Theme.textSecondary
         folder.setAccessibilityLabel("Show gallery, \(folder.title)")
         fileSlash.isHidden = !hasFolder || gallery || file == nil
         filename.isHidden = gallery || file == nil
@@ -134,6 +139,7 @@ final class BreadcrumbView: NSView {
         toolTip = (gallery ? authorizedFolder : file)?.path
         setAccessibilityValue(toolTip)
     }
+    @objc private func openParent() { showParentFolder?() }
     @objc private func openGallery() { showGallery?() }
 }
 

@@ -576,7 +576,8 @@ enum RenderPreviews {
             collection.numberOfItems(inSection: 0) == 81
                 && collection.visibleItems().contains { $0.imageView?.image != nil }
         }
-        guard !gallery.isHidden, canvas.isHidden, collection.visibleItems().count < 81,
+        guard let parent = toolbarControl(window, "BreadcrumbParent") as? NSButton,
+            !gallery.isHidden, canvas.isHidden, collection.visibleItems().count < 81,
             collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)],
             !viewer.canTrashCurrentMedia, !trash.isEnabled, !display.isEnabled,
             display.selectedIndex == 0, canvas.zoom.mode == .fit, canvas.zoom.scale == nil
@@ -663,6 +664,16 @@ enum RenderPreviews {
         }
         clear.performClick(nil)
         try waitUntil { collection.numberOfItems(inSection: 0) == 81 }
+
+        /// Clicks the named parent through the window so the toolbar must hit-test the breadcrumb button.
+        func clickParent(_ name: String, line: Int = #line) throws {
+            window.layoutIfNeeded()
+            guard !parent.isHiddenOrHasHiddenAncestor, parent.title == name,
+                parent.accessibilityLabel() == "Open parent folder, \(name)"
+            else { throw PreviewError.galleryFailed(line: line) }
+            try sendMouseGesture(to: parent, at: CGPoint(x: parent.bounds.midX, y: parent.bounds.midY))
+        }
+
         // Folders stay navigable even when the active filters hide every image.
         let child = folder.appendingPathComponent("Album", isDirectory: true)
         let empty = child.appendingPathComponent("Empty", isDirectory: true)
@@ -686,22 +697,25 @@ enum RenderPreviews {
                 && descendants(gallery).compactMap { $0 as? MessageView }
                     .contains { !$0.isHidden && $0.headline == "No files remaining" }
         }
-        viewer.openParentFolder()
+        guard parent.isHidden else { throw PreviewError.galleryFailed(line: #line) }
+        window.setContentSize(NSSize(width: 1000, height: 680))
+        try clickParent("Album")
         try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 1 }
         viewer.openParentFolder()
         try waitUntil {
             window.title == folder.lastPathComponent && collection.numberOfItems(inSection: 0) == 2
                 && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
         }
+        let selectionBeforeCancel = collection.selectionIndexPaths
         viewer.openParentFolder()
         guard let parentPanel = window.attachedSheet as? NSOpenPanel else {
             throw PreviewError.galleryFailed(line: #line)
         }
         parentPanel.cancel(nil)
         try waitUntil { window.attachedSheet == nil }
-        guard window.title == folder.lastPathComponent, collection.numberOfItems(inSection: 0) == 2 else {
-            throw PreviewError.galleryFailed(line: #line)
-        }
+        guard !gallery.isHidden, window.title == folder.lastPathComponent, collection.numberOfItems(inSection: 0) == 2,
+            collection.selectionIndexPaths == selectionBeforeCancel
+        else { throw PreviewError.galleryFailed(line: #line) }
         // A refresh that adds the first image must keep the default folder selection.
         try FileManager.default.createDirectory(
             at: empty.appendingPathComponent("Nested", isDirectory: true), withIntermediateDirectories: false)
@@ -722,35 +736,42 @@ enum RenderPreviews {
             else { return false }
             return imageFrame.minX == folderFrame.minX && imageFrame.minY > folderFrame.maxY
         }
-        for layout in [GalleryLayout.preview, .rows] {
-            if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
-            try waitUntil { imagesStartNewRow() }
-            // Up and Down move between the only file and the folder above it in both layouts.
-            try key(126)
-            guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
-                throw PreviewError.galleryFailed(line: #line)
+        for size in [NSSize(width: 720, height: 480), NSSize(width: 1000, height: 680)] {
+            window.setContentSize(size)
+            for layout in [GalleryLayout.preview, .rows] {
+                if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
+                window.layoutIfNeeded()
+                try waitUntil { imagesStartNewRow() }
+                // Up and Down move between the only file and the folder above it in both layouts.
+                try key(126)
+                guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
+                try key(125)
+                guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
             }
-            try key(125)
-            guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
-                throw PreviewError.galleryFailed(line: #line)
+            // A selected folder shows a capped folder icon, centred in the Preview poster.
+            viewer.showPreview()
+            guard
+                let folderPoster = descendants(gallery).compactMap({ $0 as? NSImageView })
+                    .first(where: { !($0 is GalleryThumbnailView) }), let posterArea = folderPoster.superview
+            else { throw PreviewError.galleryFailed(line: #line) }
+            try key(123)
+            try waitUntil {
+                let frame = folderPoster.frame
+                return collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] && folderPoster.image != nil
+                    && frame.width == 128 && frame.height == 128 && abs(frame.midX - posterArea.bounds.midX) < 1
             }
+            try key(124)
+            try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
         }
-        // A selected folder shows a capped folder icon, centred in the Preview poster.
-        viewer.showPreview()
-        guard
-            let folderPoster = descendants(gallery).compactMap({ $0 as? NSImageView })
-                .first(where: { !($0 is GalleryThumbnailView) }), let posterArea = folderPoster.superview
-        else { throw PreviewError.galleryFailed(line: #line) }
-        try key(123)
-        try waitUntil {
-            let frame = folderPoster.frame
-            return collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] && folderPoster.image != nil
-                && frame.width == 128 && frame.height == 128 && abs(frame.midX - posterArea.bounds.midX) < 1
-        }
-        try key(124)
-        try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
         try key(36)
         try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentMedia }
+        // Album was opened directly. Canceling the parent request must leave the file in the viewer.
+        try clickParent(folder.lastPathComponent)
+        try waitForSingleFile(in: window) { gallery.isHidden && window.title == "inside.png" && canvas.image != nil }
         // In image view, Command-Up Arrow shows the image's folder in Gallery with the image selected.
         guard viewer.canOpenParentFolder,
             let previous = toolbarControl(window, "Previous") as? NSButton,
@@ -774,13 +795,17 @@ enum RenderPreviews {
         }
         try key(36)
         try waitUntil { window.title == "Empty" && collection.numberOfItems(inSection: 0) == 1 }
-        viewer.openParentFolder()
-        try waitUntil { window.title == "Album" && collection.numberOfItems(inSection: 0) == 2 }
-        // Previous and Next cross between the folder and the images, and wrap at both ends.
+        // From a file, the parent breadcrumb skips its containing folder and selects it in the parent.
         jpeg.performClick(nil)
-        guard collection.numberOfItems(inSection: 0) == 3,
-            collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
-        else { throw PreviewError.galleryFailed(line: #line) }
+        try key(124)
+        try key(36)
+        try waitUntil { window.title == "cover.png" && viewer.canTrashCurrentMedia }
+        try clickParent("Album")
+        try waitUntil {
+            window.title == "Album" && collection.numberOfItems(inSection: 0) == 3
+                && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
+        }
+        // Previous and Next cross between the folder and the images, and wrap at both ends.
         for (button, index) in [(next, 1), (next, 2), (next, 0), (previous, 2), (previous, 1), (previous, 0)] {
             button.performClick(nil)
             guard collection.selectionIndexPaths == [IndexPath(item: index, section: 0)] else {
@@ -799,9 +824,11 @@ enum RenderPreviews {
         try waitForSingleFile(in: window) {
             gallery.isHidden && !canvas.isLoading && window.title == fixture.lastPathComponent
         }
-        guard collection.numberOfItems(inSection: 0) == 0 else { throw PreviewError.galleryFailed(line: #line) }
+        guard parent.isHidden, collection.numberOfItems(inSection: 0) == 0 else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
         print(
-            "Verified gallery permissions, rated thumbnails, keyboard opening, reuse, multi-select filters, Trash availability, and session reset."
+            "Verified gallery permissions, parent breadcrumb clicks, ratings, keyboard opening, reuse, filters, Trash availability, and session reset."
         )
     }
 
@@ -2213,13 +2240,16 @@ enum RenderPreviews {
                 && descendants(canvas).compactMap { $0 as? NSTextField }
                     .contains { $0.stringValue == "No files match the current filters." }
         }
-        viewer.open(other)
-        try waitForSingleFile(in: window) { shows("other.png") }
+        // Collect the checkboxes before the first direct open shows the folder-access sheet.
+        // Cancelling that sheet returns key focus to the viewer late,
+        // and the focus change can dismiss the transient popover before the rating controls are found.
         let boxes = try filterCheckboxes(window)
         guard let fiveStars = boxes["5 Stars"], let zeroStars = boxes["Unrated / 0 Stars"], let jpeg = boxes["JPEG"]
         else {
             throw PreviewError.missingFilterControls(line: #line)
         }
+        viewer.open(other)
+        try waitForSingleFile(in: window) { shows("other.png") }
         // The filters apply before the decode finishes, so other.png must leave the canvas at once.
         viewer.open(five)
         setFilter(fiveStars)

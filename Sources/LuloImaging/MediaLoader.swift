@@ -107,6 +107,13 @@ public enum MediaLoader {
 }
 
 extension URL {
+    /// The folder to show when navigating up, or nil at the filesystem root.
+    public var parentFolderURL: URL? {
+        guard standardizedFileURL.path != "/" else { return nil }
+        // Standardizing /private/tmp first can turn it into /tmp and skip /private.
+        return deletingLastPathComponent().standardizedFileURL
+    }
+
     /// Compares file locations when checking folder grants.
     /// URL equality also compares the trailing slash, which only some directory URLs have,
     /// so it can reject a grant for the correct folder.
