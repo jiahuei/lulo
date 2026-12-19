@@ -227,6 +227,14 @@ func galleryFolderDiscovery() throws {
     }
 }
 
+/// Ensures parent navigation keeps /private even when macOS standardizes /private/tmp to /tmp.
+@Test
+func parentFolderPreservesPathToRoot() {
+    #expect(URL(fileURLWithPath: "/private/tmp", isDirectory: true).parentFolderURL?.path == "/private")
+    #expect(URL(fileURLWithPath: "/Users", isDirectory: true).parentFolderURL?.path == "/")
+    #expect(URL(fileURLWithPath: "/", isDirectory: true).parentFolderURL == nil)
+}
+
 /// Ensures a folder grant works whether or not its URL ends with a slash, and still rejects other folders.
 @Test(arguments: [true, false])
 func folderGrantIgnoresTrailingSlash(_ slash: Bool) throws {

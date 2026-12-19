@@ -706,15 +706,16 @@ enum RenderPreviews {
             window.title == folder.lastPathComponent && collection.numberOfItems(inSection: 0) == 2
                 && collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)]
         }
+        let selectionBeforeCancel = collection.selectionIndexPaths
         viewer.openParentFolder()
         guard let parentPanel = window.attachedSheet as? NSOpenPanel else {
             throw PreviewError.galleryFailed(line: #line)
         }
         parentPanel.cancel(nil)
         try waitUntil { window.attachedSheet == nil }
-        guard window.title == folder.lastPathComponent, collection.numberOfItems(inSection: 0) == 2 else {
-            throw PreviewError.galleryFailed(line: #line)
-        }
+        guard !gallery.isHidden, window.title == folder.lastPathComponent, collection.numberOfItems(inSection: 0) == 2,
+            collection.selectionIndexPaths == selectionBeforeCancel
+        else { throw PreviewError.galleryFailed(line: #line) }
         // A refresh that adds the first image must keep the default folder selection.
         try FileManager.default.createDirectory(
             at: empty.appendingPathComponent("Nested", isDirectory: true), withIntermediateDirectories: false)
@@ -735,33 +736,37 @@ enum RenderPreviews {
             else { return false }
             return imageFrame.minX == folderFrame.minX && imageFrame.minY > folderFrame.maxY
         }
-        for layout in [GalleryLayout.preview, .rows] {
-            if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
-            try waitUntil { imagesStartNewRow() }
-            // Up and Down move between the only file and the folder above it in both layouts.
-            try key(126)
-            guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
-                throw PreviewError.galleryFailed(line: #line)
+        for size in [NSSize(width: 720, height: 480), NSSize(width: 1000, height: 680)] {
+            window.setContentSize(size)
+            for layout in [GalleryLayout.preview, .rows] {
+                if layout == .rows { viewer.showRows() } else { viewer.showPreview() }
+                window.layoutIfNeeded()
+                try waitUntil { imagesStartNewRow() }
+                // Up and Down move between the only file and the folder above it in both layouts.
+                try key(126)
+                guard collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
+                try key(125)
+                guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
             }
-            try key(125)
-            guard collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] else {
-                throw PreviewError.galleryFailed(line: #line)
+            // A selected folder shows a capped folder icon, centred in the Preview poster.
+            viewer.showPreview()
+            guard
+                let folderPoster = descendants(gallery).compactMap({ $0 as? NSImageView })
+                    .first(where: { !($0 is GalleryThumbnailView) }), let posterArea = folderPoster.superview
+            else { throw PreviewError.galleryFailed(line: #line) }
+            try key(123)
+            try waitUntil {
+                let frame = folderPoster.frame
+                return collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] && folderPoster.image != nil
+                    && frame.width == 128 && frame.height == 128 && abs(frame.midX - posterArea.bounds.midX) < 1
             }
+            try key(124)
+            try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
         }
-        // A selected folder shows a capped folder icon, centred in the Preview poster.
-        viewer.showPreview()
-        guard
-            let folderPoster = descendants(gallery).compactMap({ $0 as? NSImageView })
-                .first(where: { !($0 is GalleryThumbnailView) }), let posterArea = folderPoster.superview
-        else { throw PreviewError.galleryFailed(line: #line) }
-        try key(123)
-        try waitUntil {
-            let frame = folderPoster.frame
-            return collection.selectionIndexPaths == [IndexPath(item: 0, section: 0)] && folderPoster.image != nil
-                && frame.width == 128 && frame.height == 128 && abs(frame.midX - posterArea.bounds.midX) < 1
-        }
-        try key(124)
-        try waitUntil { collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)] }
         try key(36)
         try waitUntil { window.title == "inside.png" && viewer.canTrashCurrentMedia }
         // Album was opened directly. Canceling the parent request must leave the file in the viewer.

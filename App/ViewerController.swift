@@ -1039,15 +1039,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    private var parentFolderURL: URL? {
-        guard let folder = folderAccess?.url.standardizedFileURL, folder.path != "/" else { return nil }
-        return folder.deletingLastPathComponent()
-    }
-
     var canOpenParentFolder: Bool {
         guard window?.attachedSheet == nil else { return false }
         guard galleryVisible else { return openedURL != nil || folderAccess != nil }
-        return parentFolderURL != nil
+        return folderAccess?.url.parentFolderURL != nil
     }
 
     /// Command-Up moves up one level. In the viewer that means showing the file's containing folder.
@@ -1061,7 +1056,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     /// The parent breadcrumb always names the folder above the current folder, even in the viewer.
     private func openParentOfCurrentFolder() {
-        guard window?.attachedSheet == nil, let access = folderAccess, let parentURL = parentFolderURL else { return }
+        guard window?.attachedSheet == nil, let access = folderAccess, let parentURL = access.url.parentFolderURL
+        else { return }
         if let parent = access.parentAccess {
             browseFolder(parent, selecting: access.url)
         } else {
@@ -1228,7 +1224,8 @@ extension ViewerController {
         status.textColor = session.preferences.blurredBackground ? Theme.textPrimary : Theme.textSecondary
         zoomLabel.textColor = status.textColor
         breadcrumb.update(
-            file: session.selectedURL ?? openedURL, authorizedFolder: folderAccess?.url, parentFolder: parentFolderURL,
+            file: session.selectedURL ?? openedURL, authorizedFolder: folderAccess?.url,
+            parentFolder: folderAccess?.url.parentFolderURL,
             gallery: galleryVisible, windowWidth: width)
         let items = window?.toolbar?.items ?? []
         let groups = items.filter {
