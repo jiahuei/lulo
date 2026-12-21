@@ -134,7 +134,10 @@ public struct ViewingSession: Sendable {
     }
     public var sidebarVisible = false
     public private(set) var entries: [MediaEntry] = []
+    /// The focused file drives the viewer and Preview even when Gallery selects several files.
     public private(set) var selectedURL: URL?
+    public private(set) var selectedURLs: Set<URL> = []
+    private var rangeAnchor: URL?
     public private(set) var generation = 0
     /// Whether the selection was made automatically while a folder listing waits for metadata.
     /// Selecting, navigating or opening a file makes it the user's choice.
@@ -185,7 +188,7 @@ public struct ViewingSession: Sendable {
     public mutating func open(_ entry: MediaEntry?) {
         generation += 1
         entries = entry.map { [$0] } ?? []
-        selectedURL = entry?.url
+        selectOnly(entry?.url)
         selectionIsAutomatic = false
         orderIsProvisional = false
         filter = MediaFilter()
@@ -219,7 +222,7 @@ public struct ViewingSession: Sendable {
 
     private mutating func setEntries(_ entries: [MediaEntry], provisional: Bool) {
         // Metadata can change the order. Select the new first file unless the user chose one.
-        if selectionIsAutomatic { selectedURL = nil }
+        if selectionIsAutomatic { selectOnly(nil) }
         selectionIsAutomatic = false
         orderIsProvisional = provisional
         self.entries = entries
@@ -234,22 +237,33 @@ public struct ViewingSession: Sendable {
         reconcileSelection()
     }
 
-    /// Removes an entry only after its file was successfully trashed, keeping the next visible file selected.
     public mutating func removeEntry(at url: URL) {
-        let removedIndex = visibleEntries.firstIndex(where: { $0.url == url })
-        let wasSelected = selectedURL == url
-        entries.removeAll { $0.url == url }
-        rebuildVisibleEntries()
-        if wasSelected, let removedIndex, !visibleEntries.isEmpty {
-            selectedURL = visibleEntries[removedIndex % visibleEntries.count].url
+        removeEntries(at: [url])
+    }
+
+    /// Keep any surviving selection, otherwise advance past the moved files in the previous visible order.
+    public mutating func removeEntries(at urls: Set<URL>) {
+        if let selectedURL, urls.contains(selectedURL), selectedURLs.isSubset(of: urls),
+            let index = visibleEntries.firstIndex(where: { $0.url == selectedURL })
+        {
+            selectOnly(visibleEntries[index...].first { !urls.contains($0.url) }?.url)
         }
+        entries.removeAll { urls.contains($0.url) }
+        rebuildVisibleEntries()
         reconcileSelection()
     }
 
     public mutating func reconcileSelection() {
         let visible = visibleEntries
+        if selectedURLs.count > 1 {
+            selectedURLs.formIntersection(visible.lazy.map(\.url))
+            if let selectedURL, !selectedURLs.contains(selectedURL) {
+                self.selectedURL = visible.first { selectedURLs.contains($0.url) }?.url
+            }
+            if let rangeAnchor, !selectedURLs.contains(rangeAnchor) { self.rangeAnchor = nil }
+        }
         guard !visible.contains(where: { $0.url == selectedURL }) else { return }
-        selectedURL = visible.first?.url
+        selectOnly(visible.first?.url)
         // While a listing waits for metadata, the first file is only provisional, so the final order replaces it.
         if orderIsProvisional { selectionIsAutomatic = true }
     }
@@ -258,17 +272,41 @@ public struct ViewingSession: Sendable {
         let visible = visibleEntries
         selectionIsAutomatic = false
         guard !visible.isEmpty else {
-            selectedURL = nil
+            selectOnly(nil)
             return
         }
         let index = visible.firstIndex(where: { $0.url == selectedURL }) ?? 0
-        selectedURL = visible[((index + delta) % visible.count + visible.count) % visible.count].url
+        selectOnly(visible[((index + delta) % visible.count + visible.count) % visible.count].url)
     }
 
-    public mutating func select(_ url: URL) {
-        guard visibleEntries.contains(where: { $0.url == url }) else { return }
-        selectionIsAutomatic = false
+    private mutating func selectOnly(_ url: URL?) {
         selectedURL = url
+        selectedURLs = url.map { [$0] } ?? []
+        rangeAnchor = nil
+    }
+
+    public mutating func select(_ url: URL, extending: Bool = false) {
+        guard let end = visibleEntries.firstIndex(where: { $0.url == url }) else { return }
+        selectionIsAutomatic = false
+        guard extending, let anchor = rangeAnchor ?? selectedURL,
+            let start = visibleEntries.firstIndex(where: { $0.url == anchor })
+        else {
+            selectOnly(url)
+            return
+        }
+        rangeAnchor = anchor
+        selectedURL = url
+        selectedURLs = Set(visibleEntries[min(start, end)...max(start, end)].map(\.url))
+    }
+
+    /// A marquee can select nonconsecutive files. Keep only files in the current filtered list.
+    public mutating func selectFiles(_ urls: Set<URL>, focusing url: URL) {
+        let selected = urls.intersection(visibleEntries.lazy.map(\.url))
+        guard selected.contains(url) else { return }
+        selectionIsAutomatic = false
+        rangeAnchor = nil
+        selectedURL = url
+        selectedURLs = selected
     }
 
     private func isMissingSortValue(_ entry: MediaEntry) -> Bool {

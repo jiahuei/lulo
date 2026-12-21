@@ -511,3 +511,64 @@ func listingDropsMetadataOfReplacedFiles() {
     session.filter = MediaFilter(ratings: [5])
     #expect(session.visibleEntries.isEmpty)
 }
+
+/// Ensures Shift ranges grow, shrink and reverse around the original anchor in the filtered sort order.
+@Test
+func galleryRangeSelection() {
+    let files = (1...5).map { entry("photo\($0).jpg", rating: $0) }
+    var session = ViewingSession(preferences: Preferences(ascending: false))
+    session.filter.ratings = [1, 3, 4, 5]
+    session.replaceEntries(files)
+    session.select(files[3].url)
+    session.select(files[0].url, extending: true)
+    #expect(session.selectedURLs == [files[3].url, files[2].url, files[0].url])
+    session.select(files[2].url, extending: true)
+    #expect(session.selectedURLs == [files[3].url, files[2].url])
+    session.select(files[4].url, extending: true)
+    #expect(session.selectedURLs == [files[3].url, files[4].url])
+    #expect(session.selectedURL == files[4].url)
+    session.navigate(1)
+    #expect(session.selectedURLs == [files[3].url])
+}
+
+/// Ensures a shortlist survives reordering, loses hidden files and never adds new matches on refresh.
+@Test
+func gallerySelectionTracksVisibleFiles() {
+    let files = (1...5).map { entry("photo\($0).jpg", rating: $0) }
+    var session = ViewingSession()
+    session.filter.ratings = [3, 4, 5]
+    session.replaceEntries(files)
+    session.selectFiles([files[0].url, files[2].url, files[4].url], focusing: files[4].url)
+    session.preferences.ascending = false
+    session.replaceEntries(files + [entry("new.jpg", rating: 5)])
+    #expect(session.selectedURLs == [files[2].url, files[4].url])
+    session.filter.ratings = [3, 4]
+    session.reconcileSelection()
+    #expect(session.selectedURLs == [files[2].url])
+    #expect(session.selectedURL == files[2].url)
+    session.filter.ratings = []
+    session.reconcileSelection()
+    #expect(session.selectedURLs == [files[2].url])
+    session.changeFolder()
+    #expect(session.selectedURLs.isEmpty)
+}
+
+/// Ensures a partial move keeps failures selected and a complete move advances to the next match.
+@Test
+func galleryMoveSelection() {
+    let files = (1...5).map { entry("photo\($0).jpg", rating: $0) }
+    var session = ViewingSession()
+    session.filter.ratings = [1, 2, 3, 5]
+    session.replaceEntries(files)
+    session.select(files[1].url)
+    session.select(files[2].url, extending: true)
+    session.removeEntries(at: [files[2].url])
+    #expect(session.selectedURLs == [files[1].url])
+    #expect(session.selectedURL == files[1].url)
+    session.removeEntries(at: [files[1].url])
+    #expect(session.selectedURLs == [files[4].url])
+    session.select(files[0].url, extending: true)
+    session.removeEntries(at: session.selectedURLs)
+    #expect(session.selectedURLs.isEmpty)
+    #expect(session.entries == [files[3]])
+}

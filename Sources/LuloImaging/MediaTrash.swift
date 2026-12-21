@@ -11,11 +11,7 @@ public actor MediaTrash {
                 || access.url.hasSamePath(as: url.deletingLastPathComponent())
         else { throw CocoaError(.fileWriteNoPermission) }
         _ = try MediaLoader.validateStillImage(url)
-        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-        // A directory or symlink named like an image must never remove unrelated files.
-        guard values.isRegularFile == true, values.isSymbolicLink != true else {
-            throw MediaLoadError.unsupported
-        }
+        try MediaLoader.requireRegularFile(url)
         var destination: NSURL?
         try FileManager.default.trashItem(at: url, resultingItemURL: &destination)
         return destination as URL?

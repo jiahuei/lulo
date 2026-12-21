@@ -41,7 +41,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
     private var fileAccess: FileAccess?
     private var generation = 0
-    private var selectedURL: URL?
+    // Keep this index paired with the current entries. Replace both before AppKit can ask for
+    // selectedURL during a reload, and reset the index before clearing the entries.
+    private var selectedIndex: Int?
+    private var selectedURL: URL? { selectedIndex.map { entries[$0].url } }
     private var lastSize = NSSize.zero
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
@@ -51,12 +54,12 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var movieAspectRatios: [URL: Double] = [:]
     private var movieTiles: [URL: NSImageView] = [:]
     private var movieAnimations: [URL: Task<Void, Never>] = [:]
-    private var readingDetails = false
     /// The poster shows the system folder icon instead of an image preview.
     private var posterShowsFolder = false
     /// The largest side of the folder icon in the Preview poster, in points.
     private static let folderIconSide: CGFloat = 128
-    var selectionChanged: ((URL) -> Void)?
+    var selectionChanged: ((URL, Bool) -> Void)?
+    var filesSelected: ((Set<URL>, URL) -> Void)?
     var openSelection: (() -> Void)?
     var clearFilters: (() -> Void)?
     var openMedia: (() -> Void)?
@@ -72,14 +75,16 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collection.dataSource = self
         collection.delegate = self
         collection.isSelectable = true
-        collection.allowsMultipleSelection = false
+        collection.allowsMultipleSelection = true
         collection.allowsEmptySelection = false
         collection.backgroundColors = [.clear]
         collection.autoresizingMask = [.width]
         collection.setAccessibilityLabel("Folder gallery")
         collection.openSelection = { [weak self] in self?.openSelection?() }
-        collection.navigate = { [weak self] delta in self?.selectAdjacent(delta) }
-        collection.navigateVertically = { [weak self] delta in self?.selectVertical(delta) }
+        collection.navigate = { [weak self] in self?.selectAdjacent($0, extending: $1) }
+        collection.navigateVertically = { [weak self] in self?.selectVertical($0, extending: $1) }
+        collection.clicked = { [weak self] in self?.clickItem($0, modifiers: $1) }
+        collection.selectedFiles = { [weak self] in self?.selectFiles(at: $0, preferred: $1) }
         scroll.documentView = collection
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -207,7 +212,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func update(
-        media: [MediaEntry], folders: [URL], selectedURL: URL?, folderAccess: FileAccess, fileAccess: FileAccess?,
+        media: [MediaEntry], folders: [URL], selectedURL: URL?, selectedURLs: Set<URL>, folderAccess: FileAccess,
+        fileAccess: FileAccess?,
         generation: Int,
         preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
@@ -223,18 +229,20 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let reordered = refreshed || (changed && !self.entries.elementsEqual(entries, by: { $0.url == $1.url }))
         // Metadata arrives after the tiles. If the user has scrolled away from the selection, keep their place.
         let keepsScrollPosition =
-            self.readingDetails && !readingDetails
+            collection.readingDetails && !readingDetails
             && !collection.selectionIndexPaths.contains {
                 collectionLayout.layoutAttributesForItem(at: $0)?.frame.intersects(collection.visibleRect) == true
             }
-        self.readingDetails = readingDetails
+        collection.readingDetails = readingDetails
+        let previousSelection = self.selectedURL
+        self.entries = entries
+        selectedIndex = entries.firstIndex { $0.url == selectedURL }
         presentation = mode
         targetSize = size
         collectionLayout.presentation = mode
         collectionLayout.targetSize = size
         collectionLayout.folderCount = folders.count
         if changed || layoutChanged {
-            self.entries = entries
             self.generation = generation
             if changed {
                 collectionLayout.aspectRatios = entries.map { entry in
@@ -295,11 +303,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         heading.isHidden = entries.isEmpty
         count.isHidden = entries.isEmpty
         // Reordering/filtering does not invalidate the selected file; refresh still does.
-        let selectedIndex = entries.firstIndex { $0.url == selectedURL }
         let selected = selectedIndex.map { entries[$0] }
         let folderSelected = selected != nil && selected?.media == nil
-        if self.selectedURL != selected?.url || refreshed {
-            self.selectedURL = selected?.url
+        if previousSelection != selected?.url || refreshed {
             fullPreview = false
             posterImage.layer?.removeAnimation(forKey: "movieFrame")
             posterShowsFolder = folderSelected
@@ -311,7 +317,15 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             exposure.stringValue = ""
         }
         posterRating.setRating(selected?.media?.rating)
-        let paths: Set<IndexPath> = selectedIndex.map { [IndexPath(item: $0, section: 0)] } ?? []
+        let paths: Set<IndexPath>
+        if selectedURLs.count > 1 {
+            paths = Set(
+                entries.indices.compactMap { index in
+                    selectedURLs.contains(entries[index].url) ? IndexPath(item: index, section: 0) : nil
+                })
+        } else {
+            paths = selectedIndex.map { [IndexPath(item: $0, section: 0)] } ?? []
+        }
         let selectionChanged = collection.selectionIndexPaths != paths
         if selectionChanged { collection.selectionIndexPaths = paths }
         needsLayout = true
@@ -352,19 +366,19 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     private func scrollSelectionIntoView() {
-        if !collection.selectionIndexPaths.isEmpty {
-            collection.scrollToItems(
-                at: collection.selectionIndexPaths, scrollPosition: [.nearestHorizontalEdge, .nearestVerticalEdge])
-        }
+        guard let index = selectedIndex else { return }
+        collection.scrollToItems(
+            at: [IndexPath(item: index, section: 0)], scrollPosition: [.nearestHorizontalEdge, .nearestVerticalEdge])
     }
 
     func clear() {
         cancelVisibleThumbnails()
+        selectedIndex = nil
         entries = []
-        readingDetails = false
+        collection.readingDetails = false
+        collectionLayout.folderCount = 0
         collectionLayout.aspectRatios = []
         collectionLayout.invalidateLayout()
-        selectedURL = nil
         posterImage.layer?.removeAnimation(forKey: "movieFrame")
         posterShowsFolder = false
         posterImage.image = nil
@@ -433,17 +447,41 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         if selectedURL == url, !poster.isHidden, posterImage.image != nil { crossfade(posterImage) }
     }
 
-    /// Selects the previous (-1) or next (1) tile, including folder tiles, and wraps at either end.
-    func selectAdjacent(_ delta: Int) {
-        guard let index = entries.firstIndex(where: { $0.url == selectedURL }) else { return }
-        selectionChanged?(entries[(index + delta + entries.count) % entries.count].url)
+    /// Plain navigation wraps through all tiles. Shift stops at the ends of the file group.
+    func selectAdjacent(_ delta: Int, extending: Bool = false) {
+        guard let index = selectedIndex else { return }
+        if extending && !entries.indices.contains(index + delta) { return }
+        selectItem((index + delta + entries.count) % entries.count, extending: extending)
     }
 
-    private func selectVertical(_ direction: Int) {
-        guard let index = entries.firstIndex(where: { $0.url == selectedURL }),
+    private func selectVertical(_ direction: Int, extending: Bool) {
+        guard let index = selectedIndex,
             let next = collectionLayout.geometry.verticalNeighbor(of: index, direction: direction)
         else { return }
-        selectionChanged?(entries[next].url)
+        selectItem(next, extending: extending)
+    }
+
+    private func selectItem(_ index: Int, extending: Bool) {
+        guard entries.indices.contains(index), !extending || entries[index].media != nil else { return }
+        selectionChanged?(entries[index].url, extending)
+    }
+
+    private func clickItem(_ index: Int, modifiers: NSEvent.ModifierFlags) {
+        guard entries.indices.contains(index) else { return }
+        if modifiers.contains(.command), entries[index].media != nil {
+            var indices = IndexSet(collection.selectionIndexPaths.map(\.item))
+            indices.formSymmetricDifference(IndexSet(integer: index))
+            selectFiles(at: indices, preferred: index)
+        } else {
+            selectItem(index, extending: modifiers.contains(.shift))
+        }
+    }
+
+    private func selectFiles(at indices: IndexSet, preferred: Int?) {
+        let files = indices.intersection(IndexSet(integersIn: collectionLayout.folderCount..<entries.count))
+        guard let first = files.first else { return }
+        let focus = (preferred ?? selectedIndex).flatMap { files.contains($0) ? $0 : nil } ?? first
+        filesSelected?(Set(files.map { entries[$0].url }), entries[focus].url)
     }
 
     @objc private func openPoster() { openSelection?() }
@@ -500,8 +538,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
-        guard let path = indexPaths.first, entries.indices.contains(path.item) else { return }
-        selectionChanged?(entries[path.item].url)
+        // Accessibility actions can change selection without sending a mouse or keyboard event.
+        guard let path = indexPaths.min() else { return }
+        if collectionView.selectionIndexPaths.count > 1 {
+            selectFiles(at: IndexSet(collectionView.selectionIndexPaths.map(\.item)), preferred: path.item)
+        } else {
+            selectItem(path.item, extending: false)
+        }
     }
 }
 
@@ -540,23 +583,105 @@ private final class GalleryCollectionLayout: NSCollectionViewLayout {
 }
 
 @MainActor
-private final class GalleryCollectionView: NSCollectionView {
+private final class GalleryCollectionView: NSCollectionView, NSMenuItemValidation {
     var openSelection: (() -> Void)?
-    var navigate: ((Int) -> Void)?
-    var navigateVertically: ((Int) -> Void)?
+    var navigate: ((Int, Bool) -> Void)?
+    var navigateVertically: ((Int, Bool) -> Void)?
+    var clicked: ((Int, NSEvent.ModifierFlags) -> Void)?
+    var selectedFiles: ((IndexSet, Int?) -> Void)?
+    var readingDetails = false
+    private var dragOrigin: NSPoint?
+    private var addsToSelection = false
+    private var scrollTask: Task<Void, Never>?
+    private let marquee = NSBox()
+
+    // With native multiple selection in both layouts, Shift-click selected just the two endpoints.
+    // Even without a pasteboard writer, dragging from a tile selected only that tile. Track both here
+    // so the box can start on a thumbnail and Shift-click shares the keyboard range anchor.
     override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        if event.clickCount == 2, indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
+        window?.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 2, let path = indexPathForItem(at: point) {
+            clicked?(path.item, [])
             openSelection?()
+        } else {
+            // A press can become a box drag. Wait for mouse-up before replacing the current selection.
+            dragOrigin = point
+            addsToSelection = !event.modifierFlags.isDisjoint(with: [.shift, .command])
         }
     }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let origin = dragOrigin else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if marquee.superview == nil {
+            guard hypot(point.x - origin.x, point.y - origin.y) >= 4 else { return }
+            marquee.boxType = .custom
+            marquee.titlePosition = .noTitle
+            marquee.borderColor = .controlAccentColor
+            marquee.fillColor = .controlAccentColor.withAlphaComponent(0.15)
+            addSubview(marquee)
+        }
+        scrollTask?.cancel()
+        if autoscroll(with: event) {
+            // AppKit stops delivering drag events while the pointer rests outside the viewport.
+            scrollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                    guard let self, self.autoscroll(with: event) else { return }
+                    self.updateMarquee(from: origin, with: event)
+                }
+            }
+        }
+        updateMarquee(from: origin, with: event)
+    }
+
+    private func updateMarquee(from origin: NSPoint, with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        marquee.frame = NSRect(
+            x: min(origin.x, point.x), y: min(origin.y, point.y),
+            width: max(1, abs(point.x - origin.x)), height: max(1, abs(point.y - origin.y)))
+        // Preview only visible tiles while dragging. Commit the whole box once to avoid loading a poster per event.
+        for case let item as GalleryItem in visibleItems() {
+            item.showMarquee(marquee.frame, additive: addsToSelection)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let origin = dragOrigin else { return }
+        dragOrigin = nil
+        scrollTask?.cancel()
+        if marquee.superview != nil {
+            updateMarquee(from: origin, with: event)
+            let attributes = collectionViewLayout?.layoutAttributesForElements(in: marquee.frame) ?? []
+            var indices = IndexSet(attributes.compactMap { $0.indexPath?.item })
+            if addsToSelection { indices.formUnion(IndexSet(selectionIndexPaths.map(\.item))) }
+            marquee.removeFromSuperview()
+            for case let item as GalleryItem in visibleItems() { item.showMarquee(nil) }
+            let point = convert(event.locationInWindow, from: nil)
+            selectedFiles?(indices, indexPathForItem(at: point)?.item)
+        } else if let path = indexPathForItem(at: origin) {
+            clicked?(path.item, event.modifierFlags)
+        }
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(selectAll(_:)) || !readingDetails
+    }
+
+    override func selectAll(_ sender: Any?) {
+        guard !readingDetails else { return }
+        selectedFiles?(IndexSet(integersIn: 0..<numberOfItems(inSection: 0)), nil)
+    }
+
     override func keyDown(with event: NSEvent) {
+        let extending = event.modifierFlags.contains(.shift)
         if [36, 76].contains(event.keyCode) {
             openSelection?()
         } else if let delta = event.horizontalArrowDelta {
-            navigate?(delta)
+            navigate?(delta, extending)
         } else if let delta = event.verticalArrowDelta {
-            navigateVertically?(delta)
+            navigateVertically?(delta, extending)
         } else {
             super.keyDown(with: event)
         }
@@ -571,6 +696,12 @@ private final class GalleryItem: NSCollectionViewItem {
     private var task: Task<Void, Never>?
     var presentation = GalleryLayout.rows { didSet { preview.presentation = presentation } }
     override var isSelected: Bool { didSet { preview.selected = isSelected } }
+    func showMarquee(_ rect: NSRect?, additive: Bool = false) {
+        preview.selected =
+            rect.map {
+                !preview.isFolder && ((additive && isSelected) || $0.intersects(view.frame))
+            } ?? isSelected
+    }
     override func loadView() {
         view = preview
         preview.imageScaling = .scaleProportionallyUpOrDown

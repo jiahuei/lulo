@@ -104,7 +104,9 @@ enum RenderPreviews {
         try verifyArrowNavigation(viewer, output: output)
         try verifyCachedNavigation(fixture: fixture)
         try verifyObsoleteFolderScan(fixture: fixture)
+        try verifyObsoleteRefresh(fixture: fixture)
         try verifyGallery(fixture: fixture, output: output)
+        try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
         try verifyTilesBeforeMetadata()
         try verifyScrollAndOpenDuringScan()
@@ -468,7 +470,7 @@ enum RenderPreviews {
         _ code: UInt16, in window: NSWindow, type: NSEvent.EventType = .keyDown, modifiers: NSEvent.ModifierFlags = []
     ) throws -> NSEvent {
         let keys: [UInt16: String] = [
-            36: "\r", 49: " ", 123: "\u{F702}", 124: "\u{F703}", 125: "\u{F701}", 126: "\u{F700}",
+            0: "a", 36: "\r", 49: " ", 123: "\u{F702}", 124: "\u{F703}", 125: "\u{F701}", 126: "\u{F700}",
         ]
         let flags = (123...126).contains(code) ? modifiers.union([.numericPad, .function]) : modifiers
         guard let characters = keys[code],
@@ -508,6 +510,168 @@ enum RenderPreviews {
                 throw PreviewError.movieFailed(line: line)
             }
         }
+    }
+
+    private static func clickSheetButton(in window: NSWindow, _ title: String, line: Int = #line) throws {
+        guard let content = window.attachedSheet?.contentView,
+            let button = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == title })
+        else { throw PreviewError.missingSheetButton(line: line) }
+        button.performClick(nil)
+        try waitUntil(line: line) { window.attachedSheet == nil }
+    }
+
+    /// Ensures gestures use the filtered file order in both layouts and only shortlisted files transfer.
+    private static func verifyGalleryTransfers(output: URL) throws {
+        Preferences().save(to: .standard)
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = FileManager.default
+        let copies = folder.appendingPathComponent("Copies", isDirectory: true)
+        let moves = folder.appendingPathComponent("Moves", isDirectory: true)
+        for directory in [copies, moves] {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        let ratings = [3, 1, 4, 5, 3, 2, 4, 5, 3, 4]
+        var matches = Set<String>()
+        for (index, rating) in ratings.enumerated() {
+            let name = "photo\(index).png"
+            try makeFixture(at: folder.appendingPathComponent(name), rating: rating)
+            if rating >= 3 { matches.insert(name) }
+        }
+        let viewer = ViewerController(automaticallyRefresh: false)
+        guard let window = viewer.window, let root = window.contentView,
+            let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
+            let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.galleryFailed(line: #line) }
+        defer { window.close() }
+        viewer.open(folder)
+        window.setContentSize(NSSize(width: 1000, height: 780))
+        try waitForGallery { collection.numberOfItems(inSection: 0) == 12 && !galleryReadsDetails(gallery) }
+        let (browse, _, buttons) = try openFilterPopover(in: window)
+        for rating in 3...5 { buttons["\(rating) Stars"]?.performClick(nil) }
+        browse.performClick(nil)
+        try focusForKeyEvents(window)
+        try waitForGallery { collection.numberOfItems(inSection: 0) == 10 }
+        func center(_ item: Int) throws -> CGPoint {
+            guard let frame = collection.layoutAttributesForItem(at: IndexPath(item: item, section: 0))?.frame
+            else { throw PreviewError.galleryFailed(line: #line) }
+            return CGPoint(x: frame.midX, y: frame.midY)
+        }
+        func selected() -> [Int] { collection.selectionIndexPaths.map(\.item).sorted() }
+        func showsStatus(_ text: String) -> Bool {
+            descendants(root).compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(text) }
+        }
+        let footer = descendants(root).compactMap { $0 as? NSButton }
+        guard let copy = footer.first(where: { $0.title == "Copy to…" }),
+            let move = footer.first(where: { $0.title == "Move to…" })
+        else { throw PreviewError.galleryFailed(line: #line) }
+
+        for mode in [GalleryLayout.preview, .rows] {
+            if mode == .preview { viewer.showPreview() } else { viewer.showRows() }
+            settle()
+            try sendMouseGesture(to: collection, at: center(2))
+            try sendMouseGesture(to: collection, at: center(4), modifiers: .shift)
+            guard selected() == [2, 3, 4] else { throw PreviewError.galleryFailed(line: #line) }
+            try press(123, in: window, modifiers: .shift)
+            guard selected() == [2, 3] else { throw PreviewError.galleryFailed(line: #line) }
+            try press(124, in: window, modifiers: .shift)
+            guard selected() == [2, 3, 4] else { throw PreviewError.galleryFailed(line: #line) }
+            try sendMouseGesture(to: collection, at: center(2))
+            try press(125, in: window, modifiers: .shift)
+            guard let below = selected().last, below >= 5, selected() == Array(2...below)
+            else { throw PreviewError.galleryFailed(line: #line) }
+            try press(126, in: window, modifiers: .shift)
+            guard selected() == [2] else { throw PreviewError.galleryFailed(line: #line) }
+            // A narrow box across two rows must skip the files between its endpoints in reading order.
+            try sendMouseGesture(to: collection, at: center(2), releaseAt: center(below))
+            guard selected() == [2, below] else { throw PreviewError.galleryFailed(line: #line) }
+            let gap = try CGPoint(x: (center(2).x + center(3).x) / 2, y: center(2).y)
+            try sendMouseGesture(to: collection, at: gap, releaseAt: center(3))
+            guard selected() == [3] else { throw PreviewError.galleryFailed(line: #line) }
+            try sendMouseGesture(to: collection, at: center(3), modifiers: .command)
+            guard selected() == [3] else { throw PreviewError.galleryFailed(line: #line) }
+            for modifier in [NSEvent.ModifierFlags.shift, .command] {
+                try sendMouseGesture(to: collection, at: center(2), releaseAt: center(below), modifiers: modifier)
+                guard selected() == [2, 3, below] else { throw PreviewError.galleryFailed(line: #line) }
+                try sendMouseGesture(to: collection, at: center(3))
+            }
+            try sendMouseGesture(to: collection, at: center(3), releaseAt: center(2))
+            guard selected() == [2, 3] else { throw PreviewError.galleryFailed(line: #line) }
+            try sendMouseGesture(to: collection, at: center(3), modifiers: .command)
+            guard selected() == [2] else { throw PreviewError.galleryFailed(line: #line) }
+            try sendMouseGesture(to: collection, at: center(3), modifiers: .command)
+            try sendMouseGesture(to: collection, at: center(4), modifiers: .command)
+            guard selected() == [2, 3, 4] else { throw PreviewError.galleryFailed(line: #line) }
+            try capture(window, to: output.appendingPathComponent("shortlist-\(mode.rawValue).png"))
+        }
+        viewer.showPreview()
+        guard selected() == [2, 3, 4] else { throw PreviewError.galleryFailed(line: #line) }
+        try sendMouseGesture(to: collection, at: center(0))
+        guard !viewer.canTransferSelection, !copy.isEnabled, !move.isEnabled else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        // Use the production Edit menu so Command-A must reach the focused collection through AppKit.
+        let previousMenu = NSApp.mainMenu
+        defer { NSApp.mainMenu = previousMenu }
+        let menu = NSMenu()
+        menu.addItem(NSMenuItem())
+        menu.addEditMenu()
+        NSApp.mainMenu = menu
+        try press(0, in: window, modifiers: .command)
+        guard selected() == Array(2...9), showsStatus("8 selected"), copy.isEnabled, move.isEnabled,
+            descendants(gallery).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == "photo0.png" })
+        else { throw PreviewError.galleryFailed(line: #line) }
+        move.performClick(nil)
+        try waitUntil { window.attachedSheet is NSOpenPanel }
+        (window.attachedSheet as? NSOpenPanel)?.cancel(nil)
+        try waitUntil { viewer.canTransferSelection }
+        guard selected() == Array(2...9), try manager.contentsOfDirectory(atPath: moves.path).isEmpty else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        viewer.transferSelection(.copy, to: FileAccess(url: copies))
+        try waitUntil { viewer.canTransferSelection }
+        viewer.showRows()
+        guard selected() == Array(2...9), showsStatus("Copied 8 files"),
+            try Set(manager.contentsOfDirectory(atPath: copies.path)) == matches
+        else { throw PreviewError.galleryFailed(line: #line) }
+
+        // Move two files at the end of the filtered order. Only the conflicting one should be selected for retry.
+        for _ in 0..<6 { viewer.nextItem() }
+        collection.keyDown(with: try keyEvent(124, in: window, modifiers: .shift))
+        guard selected() == [8, 9], !showsStatus("Copied 8 files") else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        let conflict = moves.appendingPathComponent("photo9.png")
+        let original = folder.appendingPathComponent("photo9.png")
+        let bytes = try Data(contentsOf: original)
+        try Data([42]).write(to: conflict)
+        viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try waitUntil { window.attachedSheet != nil && collection.numberOfItems(inSection: 0) == 9 }
+        guard let sheet = window.attachedSheet?.contentView,
+            descendants(sheet).compactMap({ $0 as? NSTextField }).contains(where: {
+                $0.stringValue.contains("photo9.png")
+            }),
+            selected() == [8], try Data(contentsOf: conflict) == Data([42]), try Data(contentsOf: original) == bytes,
+            manager.fileExists(atPath: moves.appendingPathComponent("photo8.png").path)
+        else { throw PreviewError.galleryFailed(line: #line) }
+        try clickSheetButton(in: window, "OK")
+        try waitUntil { move.isEnabled && copy.isEnabled }
+        try manager.removeItem(at: conflict)
+        viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try waitUntil { viewer.canTransferSelection && collection.numberOfItems(inSection: 0) == 8 }
+        viewer.showPreview()
+        guard selected() == [2], showsStatus("Moved 1 file"), try Data(contentsOf: conflict) == bytes,
+            !manager.fileExists(atPath: original.path)
+        else { throw PreviewError.galleryFailed(line: #line) }
+        collection.selectAll(nil)
+        viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try waitUntil { viewer.canRefresh && collection.numberOfItems(inSection: 0) == 2 }
+        guard !viewer.canTransferSelection, try Set(manager.contentsOfDirectory(atPath: moves.path)) == matches,
+            try Set(manager.contentsOfDirectory(atPath: folder.path)) == [
+                "Copies", "Moves", "photo1.png", "photo5.png",
+            ]
+        else { throw PreviewError.galleryFailed(line: #line) }
+        print("Verified gallery gestures, Command-A, cancellation, copies, partial moves, retry and wraparound.")
     }
 
     /// Ensures Gallery defaults to Preview and its grid preserves ratings, selection, filters, and Trash restrictions.
@@ -624,6 +788,7 @@ enum RenderPreviews {
         settle()
         try waitUntil { thumbnailsReady() }
         try capture(window, to: output.appendingPathComponent("gallery-compact-dark.png"))
+        try verifyGalleryAutoscroll(collection)
         for index in [80, 1, 70, 2] {
             collection.scrollToItems(at: [IndexPath(item: index, section: 0)], scrollPosition: .centeredVertically)
             settle()
@@ -1184,7 +1349,25 @@ enum RenderPreviews {
         try checkPortrait(at: 0)
     }
 
-    /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.
+    /// Checks the same menu items AppKit validates when the user opens File or View.
+    private static func verifyNavigationCommands(
+        in window: NSWindow, gallery: Bool, allowFolder: Bool, line: Int = #line
+    ) throws {
+        guard let menu = NSApp.mainMenu,
+            let file = menu.items.compactMap(\.submenu).first(where: { $0.title == "File" }),
+            let view = menu.items.compactMap(\.submenu).first(where: { $0.title == "View" }),
+            let toggle = view.item(withTitle: "Toggle Gallery"),
+            let allow = file.item(withTitle: "Allow Folder Navigation…"),
+            let button = toolbarControl(window, "Gallery") as? NSButton
+        else { throw PreviewError.navigationCommandsFailed(line: line) }
+        file.update()
+        view.update()
+        guard toggle.isEnabled == gallery, button.isEnabled == gallery, allow.isEnabled == allowFolder else {
+            throw PreviewError.navigationCommandsFailed(line: line)
+        }
+    }
+
+    /// Ensures Trash confirmation, cancellation, failure, navigation and the final single-file empty state work.
     private static func verifyTrashAction(fixture: URL, output: URL) throws {
         let root = try temporaryFolder()
         let folder = root.appendingPathComponent("images")
@@ -1198,21 +1381,24 @@ enum RenderPreviews {
         for url in [first, second, replacement] { try FileManager.default.copyItem(at: fixture, to: url) }
         let operation = TrashPreviewOperation(destination: discarded)
         let viewer = ViewerController(moveToTrash: { try await operation.move($0, access: $1) })
+        let app = LuloApp(viewer: viewer)
+        let previousDelegate = NSApp.delegate
+        let previousMenu = NSApp.mainMenu
+        NSApp.delegate = app
+        defer {
+            NSApp.mainMenu = previousMenu
+            NSApp.delegate = previousDelegate
+            withExtendedLifetime(app) {}
+        }
+        app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         guard let window = viewer.window, let content = window.contentView,
             let canvas = descendants(content).compactMap({ $0 as? ImageCanvas }).first,
             let trash = toolbarControl(window, "Trash") as? NSButton
         else { throw PreviewError.trashFailed }
         defer { window.close() }
-        func clickSheetButton(_ title: String) throws {
-            guard let sheet = window.attachedSheet, let content = sheet.contentView,
-                let button = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == title })
-            else { throw PreviewError.trashFailed }
-            button.performClick(nil)
-            settle()
-        }
         func confirmTrash() throws {
             viewer.trashCurrentMedia()
-            try clickSheetButton("Move to Trash")
+            try clickSheetButton(in: window, "Move to Trash")
             try waitUntil { operation.pendingURL != nil }
             guard !viewer.canTrashCurrentMedia else { throw PreviewError.trashFailed }
         }
@@ -1224,11 +1410,12 @@ enum RenderPreviews {
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 2" }
         }
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: false)
         trash.performClick(nil)
         settle()
         guard let sheet = window.attachedSheet else { throw PreviewError.trashFailed }
         try capture(sheet, to: output.appendingPathComponent("trash-confirmation.png"))
-        try clickSheetButton("Cancel")
+        try clickSheetButton(in: window, "Cancel")
         guard operation.pendingURL == nil, viewer.canTrashCurrentMedia,
             FileManager.default.fileExists(atPath: first.path)
         else { throw PreviewError.trashFailed }
@@ -1236,7 +1423,7 @@ enum RenderPreviews {
         try confirmTrash()
         operation.fail()
         try waitUntil { window.attachedSheet != nil }
-        try clickSheetButton("OK")
+        try clickSheetButton(in: window, "OK")
         guard window.title == "a.png", canvas.image != nil, FileManager.default.fileExists(atPath: first.path) else {
             throw PreviewError.trashFailed
         }
@@ -1255,15 +1442,32 @@ enum RenderPreviews {
         guard window.title == "new.png", FileManager.default.fileExists(atPath: replacement.path) else {
             throw PreviewError.trashFailed
         }
+        // Only the replacement file is authorized. Its parent is still available to request before Trash.
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: true)
         try confirmTrash()
         try operation.succeed()
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No files remaining" }
         }
-        guard !viewer.canTrashCurrentMedia, !trash.isEnabled, canvas.image == nil else {
-            throw PreviewError.trashFailed
-        }
-        print("Verified Trash confirmation, cancellation, failure, next selection, last image, and stale completion.")
+        try verifyNavigationCommands(in: window, gallery: false, allowFolder: false)
+        let formats = MediaFormat.allCases.map(\.rawValue).joined(separator: " · ")
+        guard !viewer.canTrashCurrentMedia, !trash.isEnabled, canvas.image == nil, !viewer.canRefresh,
+            canvas.message.button.title == "Open File", !canvas.message.button.isHiddenOrHasHiddenAncestor,
+            canvas.message.button.isEnabled,
+            descendants(content).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == formats })
+        else { throw PreviewError.trashFailed }
+        // The same empty state keeps Gallery available when the folder has its own grant.
+        let last = folder.appendingPathComponent("last.png")
+        try FileManager.default.copyItem(at: fixture, to: last)
+        viewer.open(folder)
+        try waitUntil { viewer.recordedEntry(at: last)?.pixelSize != nil }
+        viewer.toggleGallery()
+        try waitUntil { viewer.canTrashCurrentMedia }
+        try confirmTrash()
+        try operation.succeed()
+        try waitUntil { canvas.message.headline == "No files remaining" && viewer.canRefresh }
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: false)
+        print("Verified Trash confirmation, cancellation, failure, navigation, empty states and stale completion.")
     }
 
     /// Ensures mouse hit testing and native tracking select each layout once, including after a toolbar update.
@@ -1330,15 +1534,37 @@ enum RenderPreviews {
         print("Verified gallery mouse centers/edges, release-outside cancellation, and updates during tracking.")
     }
 
-    /// Sends queued mouse events through NSApplication so the window hit-tests and the button tracks its release.
+    /// Ensures a stationary pointer below the grid keeps extending a selection past the first scroll step.
+    private static func verifyGalleryAutoscroll(_ collection: NSCollectionView) throws {
+        guard let window = collection.window else { throw PreviewError.missingWindow }
+        let visible = collection.visibleRect
+        let start = collection.convert(CGPoint(x: 10, y: visible.minY + 10), to: nil)
+        let end = collection.convert(CGPoint(x: visible.midX, y: visible.maxY + 20), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            guard
+                let event = NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+            else { throw PreviewError.galleryFailed(line: #line) }
+            return event
+        }
+        collection.mouseDown(with: try event(.leftMouseDown, start))
+        collection.mouseDragged(with: try event(.leftMouseDragged, end))
+        let initialScroll = collection.visibleRect.minY
+        try waitUntil { collection.visibleRect.minY > initialScroll }
+        collection.mouseUp(with: try event(.leftMouseUp, end))
+        guard collection.selectionIndexPaths.count > 1 else { throw PreviewError.galleryFailed(line: #line) }
+    }
+
+    /// Sends queued mouse events through NSApplication for native hit testing and tracking.
     private static func sendMouseGesture(
-        to button: NSButton, at point: CGPoint, releaseAt end: CGPoint? = nil,
+        to view: NSView, at point: CGPoint, releaseAt end: CGPoint? = nil, modifiers: NSEvent.ModifierFlags = [],
         duringTracking: (@MainActor @Sendable () -> Void)? = nil
     ) throws {
-        guard let window = button.window else { throw PreviewError.missingWindow }
+        guard let window = view.window else { throw PreviewError.missingWindow }
         // Native tracking can block this call. Report a missing release before the CI job times out.
         let description =
-            "\(button.accessibilityLabel() ?? button.title) at \(point), release \(end ?? point), held \(duringTracking != nil)"
+            "\(view.accessibilityLabel() ?? "view") at \(point), release \(end ?? point), held \(duringTracking != nil)"
         let fail: @Sendable () -> Void = {
             FileHandle.standardError.write(Data("Mouse tracking timed out: \(description)\n".utf8))
             exit(1)
@@ -1349,14 +1575,14 @@ enum RenderPreviews {
         func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
             guard
                 let event = NSEvent.mouseEvent(
-                    with: type, location: button.convert(point, to: nil), modifierFlags: [],
+                    with: type, location: view.convert(point, to: nil), modifierFlags: modifiers,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
             else { throw PreviewError.galleryFailed(line: #line) }
             return event
         }
         // Resizing the window and switching layouts can move the toolbar before the next display pass.
-        // Resolve its constraints before converting button coordinates to window coordinates.
+        // Resolve its constraints before converting view coordinates to window coordinates.
         window.layoutIfNeeded()
         let down = try event(.leftMouseDown, at: point)
         let drag = try end.map { try event(.leftMouseDragged, at: $0) }
@@ -1397,7 +1623,7 @@ enum RenderPreviews {
         NSApp.sendEvent(queued)
         // AppKit can also return from mouse-down with the button still pressed.
         // Run the same update before dispatching the queued release in the defer block.
-        if button.isHighlighted { timer?.fire() }
+        if (view as? NSButton)?.isHighlighted == true { timer?.fire() }
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
@@ -1881,6 +2107,35 @@ enum RenderPreviews {
             "Verified a cancelled scan exits, preserves the new session, and releases its grant.")
     }
 
+    /// Ensures a completed scan waiting on the main actor cannot publish its result after a newer refresh.
+    private static func verifyObsoleteRefresh(fixture: URL) throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("old.png")
+        try FileManager.default.copyItem(at: fixture, to: file)
+        let finished = DispatchSemaphore(value: 0)
+        let gate = ScanCheckpointGate(ungatedScans: [1], holdsListing: true)
+        let viewer = ViewerController(
+            discoverContents: { folder, cancelled, listing in
+                let result = try gate.contents(of: folder, isCancelled: cancelled, onListing: listing)
+                // The serial worker runs this signal after the scan has queued its UI update and finished.
+                OperationQueue.current?.addOperation { finished.signal() }
+                return result
+            }, automaticallyRefresh: false)
+        defer {
+            gate.release()
+            viewer.window?.close()
+        }
+        viewer.open(folder)
+        guard finished.wait(timeout: .now() + 5) == .success else { throw PreviewError.refreshFailed(line: #line) }
+        viewer.refreshMedia()
+        try waitUntil { gate.state.listingHeld }
+        settle()
+        guard viewer.recordedEntry(at: file) == nil else { throw PreviewError.refreshFailed(line: #line) }
+        gate.release()
+        try waitUntil { viewer.recordedEntry(at: file)?.pixelSize != nil }
+    }
+
     /// Ensures Gallery shows a folder's tiles and thumbnails while its metadata is still being read,
     /// then adds ratings and the final order without reloading tiles that keep their place.
     private static func verifyTilesBeforeMetadata() throws {
@@ -1926,7 +2181,8 @@ enum RenderPreviews {
                 print("Labels=\(labels()), images=\(tiles().map { $0.image != nil }), failed=\(tiles().map(\.failed))")
                 throw error
             }
-            guard gate.state.paused, !gate.state.finished, readsDetails(),
+            collection.selectAll(nil)
+            guard gate.state.paused, !gate.state.finished, readsDetails(), !viewer.canTransferSelection,
                 collection.selectionIndexPaths == [IndexPath(item: 1, section: 0)]
             else { throw PreviewError.galleryFailed(line: #line) }
             // With the name order, choose the second image. With the rating order, leave the default selection.
@@ -1938,7 +2194,7 @@ enum RenderPreviews {
                 ? ["a.png, 3 of 5 stars", "b.png, 1 of 5 stars", "c.png, 2 of 5 stars"]
                 : ["a.png, 3 of 5 stars", "c.png, 2 of 5 stars", "b.png, 1 of 5 stars"]
             try waitForGallery { labels() == ["Album, folder"] + ratings && !readsDetails() }
-            guard !gate.state.timedOut,
+            guard !gate.state.timedOut, viewer.canTransferSelection,
                 collection.selectionIndexPaths == [IndexPath(item: sort == .name ? 2 : 1, section: 0)],
                 sort == .rating || zip(tiles(), images).allSatisfy({ $0.image === $1 })
             else { throw PreviewError.galleryFailed(line: #line) }
@@ -2652,6 +2908,8 @@ enum RenderPreviews {
         case galleryFailed(line: Int)
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
         case galleryRatingPlacementFailed
+        case missingSheetButton(line: Int)
+        case navigationCommandsFailed(line: Int)
         case trashFailed
         case movieFailed(line: Int)
         case refreshFailed(line: Int)
