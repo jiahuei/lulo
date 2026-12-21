@@ -1,5 +1,6 @@
 import Foundation
 import ImageIO
+import LuloCore
 import Testing
 
 @testable import LuloImaging
@@ -627,15 +628,16 @@ func mixedThumbnailConcurrencyLimit() async throws {
     #expect(await next.next() == .started(movies[3]))
 }
 
-/// Ensures a single slot serves photos and movie posters in order, then adds motion to the cached poster.
+/// Ensures a single slot serves visible stills in order, then animation, then the folder's offscreen posters.
 @Test
 func thumbnailsPrecedeAnimation() async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let movie = folder.appendingPathComponent("first.mov")
     let other = folder.appendingPathComponent("other.mp4")
+    let offscreen = folder.appendingPathComponent("offscreen.mov")
     let photo = folder.appendingPathComponent("image.png")
-    for url in [movie, other] { try Data().write(to: url) }
+    for url in [movie, other, offscreen] { try Data().write(to: url) }
     try fixture(at: photo)
     let poster = try LoadedThumbnail(image: ImageLoader.thumbnail(at: photo))
     let events = AsyncStream<DecodeEvent>.makeStream()
@@ -661,6 +663,11 @@ func thumbnailsPrecedeAnimation() async throws {
     let access = FileAccess(url: folder)
     let first = Task { try await loader.load(at: movie, access: access) }
     try #require(await next.next() == .started(movie))
+    let background = Task {
+        await loader.prefetch(
+            [MediaEntry(url: offscreen, format: .mov)], folderAccess: access, fileAccess: nil, generation: 0)
+    }
+    try #require(await next.next() == .queued)
     let animation = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
     try #require(await next.next() == .queued)
     let firstPhoto = Task { try await loader.load(at: photo, access: access) }
@@ -675,13 +682,72 @@ func thumbnailsPrecedeAnimation() async throws {
     _ = try await otherPoster.value
     let animated = try await animation.value
     let shared = try await duplicate.value
+    await background.value
     events.continuation.finish()
     #expect(await next.next() == .started(photo))
     #expect(await next.next() == .started(other))
     #expect(await next.next() == .animation(movie))
+    #expect(await next.next() == .started(offscreen))
     #expect(await next.next() == nil)
     #expect(still.frames.count == 1 && animated.frames.count == 2)
     #expect(animated.image === still.image && shared.frames.last === animated.frames.last)
+}
+
+/// Ensures a tile that scrolls into view shares its pending prefetch and a corrupt file cannot stop the pass.
+@Test
+func folderThumbnailsShareVisibleWorkAndSkipErrors() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let access = FileAccess(url: folder)
+    let urls = ["first.png", "broken.png", "last.png"].map { folder.appendingPathComponent($0) }
+    for url in urls { try fixture(at: url) }
+    try Data().write(to: urls[1])
+    let gate = DecodeGate()
+    defer { gate.release() }
+    let waiting = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        maxConcurrentDecodes: 2, onWait: { waiting.continuation.finish() },
+        decode: { url in
+            gate.enter(url) { $0 == 1 }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let background = Task {
+        await loader.prefetch(
+            urls.map { MediaEntry(url: $0, format: .png) }, folderAccess: access, fileAccess: nil, generation: 1)
+    }
+    var starts = gate.starts.makeAsyncIterator()
+    try #require(await starts.next() == urls[0])
+    async let visible = loader.load(at: urls[0], access: access, generation: 1)
+    for await _ in waiting.stream {}
+    gate.release()
+    _ = try await visible
+    await background.value
+    _ = try await loader.load(at: urls[2], access: access, generation: 1)
+    #expect(gate.decodedURLs == urls)
+    #expect(gate.peakCount == 1)
+}
+
+/// Ensures leaving Gallery stops a folder pass without queuing the remaining files.
+@Test
+func cancellingFolderThumbnailsStopsAfterActiveDecode() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let entries = ["first.png", "last.png"].map { MediaEntry(url: folder.appendingPathComponent($0), format: .png) }
+    for entry in entries { try fixture(at: entry.url) }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader { url in
+        gate.enter(url) { $0 == 1 }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    let task = Task {
+        await loader.prefetch(entries, folderAccess: FileAccess(url: folder), fileAccess: nil, generation: 0)
+    }
+    var starts = gate.starts.makeAsyncIterator()
+    #expect(await starts.next() == entries[0].url)
+    task.cancel()
+    gate.release()
+    await task.value
+    #expect(gate.decodedURLs == [entries[0].url])
 }
 
 /// Ensures a poster queued behind an animation shares its result even with caching disabled.

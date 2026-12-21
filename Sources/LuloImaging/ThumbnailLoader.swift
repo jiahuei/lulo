@@ -67,13 +67,33 @@ public actor ThumbnailLoader {
     public func load(
         at url: URL, access: FileAccess, generation: Int = 0, animateMovie: Bool = false
     ) async throws -> LoadedThumbnail {
+        try await load(
+            at: url, access: access, generation: generation, priority: animateMovie ? .animation : .visible)
+    }
+
+    /// Keep only one background request outstanding so scrolling can use the rest of the pool.
+    /// Reenter the actor for each file, even on cache hits, so visible requests can run between them.
+    public nonisolated func prefetch(
+        _ entries: [MediaEntry], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int
+    ) async {
+        for entry in entries {
+            guard !Task.isCancelled else { return }
+            let access = fileAccess.flatMap { $0.url == entry.url ? $0 : nil } ?? folderAccess
+            // An unreadable file should only report an error when its tile or poster is shown.
+            _ = try? await load(at: entry.url, access: access, generation: generation, priority: .prefetch)
+        }
+    }
+
+    private func load(
+        at url: URL, access: FileAccess, generation: Int, priority: Priority
+    ) async throws -> LoadedThumbnail {
         try Task.checkCancellation()
         defer { withExtendedLifetime(access) {} }
         if generation > self.generation {
             cache.removeAll()
             self.generation = generation
         }
-        let kind: Kind = MediaFormat.isMovie(url) ? .movie(animateMovie ? .animation : .poster) : .photo
+        let kind: Kind = MediaFormat.isMovie(url) ? .movie(priority == .animation ? .animation : .poster) : .photo
         var slot: FileVersion?
         defer { if let slot { release(slot) } }
         while true {
@@ -90,7 +110,7 @@ public actor ThumbnailLoader {
             }
             if slot == nil {
                 if !canStart(file, kind: kind) {
-                    switch try await wait(for: file, kind: kind) {
+                    switch try await wait(for: file, kind: kind, priority: priority) {
                     case .slot:
                         slot = file
                         continue
@@ -134,7 +154,7 @@ public actor ThumbnailLoader {
         return active.values.count { $0 != .photo } < max(1, maxConcurrentDecodes - 1)
     }
 
-    private func wait(for file: FileVersion, kind: Kind) async throws -> WaitOutcome {
+    private func wait(for file: FileVersion, kind: Kind, priority: Priority) async throws -> WaitOutcome {
         try Task.checkCancellation()
         let id = nextID
         nextID &+= 1
@@ -144,15 +164,10 @@ public actor ThumbnailLoader {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let waiter = Waiter(id: id, file: file, kind: kind, continuation: continuation)
-                // Preserve arrival order within each priority. Empty tiles come before motion.
-                if kind != .movie(.animation),
-                    let firstAnimation = waiters.firstIndex(where: { $0.kind == .movie(.animation) })
-                {
-                    waiters.insert(waiter, at: firstAnimation)
-                } else {
-                    waiters.append(waiter)
-                }
+                let waiter = Waiter(id: id, file: file, kind: kind, priority: priority, continuation: continuation)
+                // Preserve arrival order within each priority, including when a prefetched file comes into view.
+                let index = waiters.firstIndex { $0.priority.rawValue > priority.rawValue } ?? waiters.endIndex
+                waiters.insert(waiter, at: index)
                 onWait?()
             }
         } onCancel: {
@@ -211,6 +226,10 @@ public actor ThumbnailLoader {
         case movie(MovieLoader.Preview)
     }
 
+    private enum Priority: Int {
+        case visible, animation, prefetch
+    }
+
     private struct FileVersion: Hashable {
         let url: URL
         let stamp: FileStamp
@@ -221,6 +240,7 @@ public actor ThumbnailLoader {
         let id: UInt64
         let file: FileVersion
         let kind: Kind
+        let priority: Priority
         let continuation: CheckedContinuation<WaitOutcome, Error>
     }
 }

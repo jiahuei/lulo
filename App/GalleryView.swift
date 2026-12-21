@@ -48,14 +48,14 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var lastSize = NSSize.zero
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
-    private var fullPreview = false
+    // While pending, the image view may still hold the previous selection's pixels.
+    private enum PosterState { case pending, folder, thumbnail, full }
+    private var posterState = PosterState.pending
     private var animateVideoThumbnails = false
     // Keep the last known shape across reloads, even while a filter hides the movie.
     private var movieAspectRatios: [URL: Double] = [:]
     private var movieTiles: [URL: NSImageView] = [:]
     private var movieAnimations: [URL: Task<Void, Never>] = [:]
-    /// The poster shows the system folder icon instead of an image preview.
-    private var posterShowsFolder = false
     /// The largest side of the folder icon in the Preview poster, in points.
     private static let folderIconSide: CGFloat = 128
     var selectionChanged: ((URL, Bool) -> Void)?
@@ -185,7 +185,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
                 width: ratingSize.width, height: ratingSize.height)
             let imageBottom = caption.frame.maxY + 16
             let availableHeight = max(1, poster.bounds.height - imageBottom)
-            if posterShowsFolder {
+            if posterState == .folder {
                 // A folder icon does not fill the poster. Cap it and centre it in the poster area.
                 let iconSide = min(Self.folderIconSide, availableHeight, poster.bounds.width)
                 posterImage.frame = NSRect(
@@ -306,11 +306,14 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let selected = selectedIndex.map { entries[$0] }
         let folderSelected = selected != nil && selected?.media == nil
         if previousSelection != selected?.url || refreshed {
-            fullPreview = false
             posterImage.layer?.removeAnimation(forKey: "movieFrame")
-            posterShowsFolder = folderSelected
-            posterImage.image = folderSelected ? NSImage(named: NSImage.folderName) : nil
-            posterImage.setAccessibilityLabel(selectedURL?.lastPathComponent)
+            if folderSelected {
+                posterImage.image = NSImage(named: NSImage.folderName)
+            } else if selected == nil || mode != .preview || posterState == .folder {
+                posterImage.image = nil
+            }
+            posterState = folderSelected ? .folder : .pending
+            posterImage.setAccessibilityLabel(folderSelected ? selectedURL?.lastPathComponent : nil)
             viewButton.title = folderSelected ? "Open" : "View"
             viewButton.setAccessibilityLabel(folderSelected ? "Open folder" : "View file")
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
@@ -335,9 +338,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
-        guard !fullPreview || details != nil else { return }
-        fullPreview = details != nil
-        posterShowsFolder = false
+        guard posterState != .full || details != nil else { return }
+        posterState = details == nil ? .thumbnail : .full
         posterImage.image = NSImage(cgImage: image, size: .zero)
         posterImage.setAccessibilityLabel(caption.stringValue)
         updateMovieAnimations()
@@ -354,10 +356,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
 
     func previewFailed() {
-        if posterImage.image == nil {
-            exposure.stringValue = "Preview unavailable"
-            needsLayout = true
-        }
+        guard posterState == .pending else { return }
+        posterImage.image = nil
+        exposure.stringValue = "Preview unavailable"
+        needsLayout = true
     }
 
     func focusSelection() {
@@ -380,7 +382,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.aspectRatios = []
         collectionLayout.invalidateLayout()
         posterImage.layer?.removeAnimation(forKey: "movieFrame")
-        posterShowsFolder = false
+        posterState = .pending
         posterImage.image = nil
         collection.reloadData()
         folderAccess = nil
@@ -402,7 +404,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         {
             wanted = Set(movieTiles.keys)
-            if !poster.isHidden, posterImage.image != nil, let selectedURL, !posterShowsFolder,
+            if !poster.isHidden, posterState == .thumbnail, let selectedURL,
                 MediaFormat.isMovie(selectedURL)
             {
                 wanted.insert(selectedURL)
@@ -444,7 +446,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             view.image = image
         }
         if let tile = movieTiles[url] { crossfade(tile) }
-        if selectedURL == url, !poster.isHidden, posterImage.image != nil { crossfade(posterImage) }
+        if selectedURL == url, !poster.isHidden, posterState == .thumbnail { crossfade(posterImage) }
     }
 
     /// Plain navigation wraps through all tiles. Shift stops at the ends of the file group.

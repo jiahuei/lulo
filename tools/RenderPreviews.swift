@@ -261,7 +261,7 @@ enum RenderPreviews {
         return image
     }
 
-    /// Ensures sort/filter actions retain a loaded poster and caption, while explicit refresh replaces its pixels.
+    /// Ensures navigation never blanks the poster, failures clear it, and sorting and filtering keep its details.
     private static func verifyPreviewRetention() throws {
         let saved = Preferences(defaults: .standard)
         Preferences().save(to: .standard)
@@ -270,7 +270,8 @@ enum RenderPreviews {
         defer { try? FileManager.default.removeItem(at: folder) }
         let first = folder.appendingPathComponent("a.png")
         try makeFixture(at: first, rating: 1)
-        try makeFixture(at: folder.appendingPathComponent("b.png"), rating: 2)
+        let second = folder.appendingPathComponent("b.png")
+        try makeFixture(at: second, rating: 2)
         let viewer = ViewerController(automaticallyRefresh: false)
         guard let window = viewer.window, let root = window.contentView,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
@@ -313,7 +314,25 @@ enum RenderPreviews {
         guard poster.image !== original, caption.stringValue.contains("f/7.1") else {
             throw PreviewError.galleryFailed(line: #line)
         }
-        print("Verified Preview poster/caption retention after sorting and filtering, and replacement after Refresh.")
+        // Check synchronously, before either the thumbnail or full image can reach the main actor.
+        guard let refreshed = poster.image else { throw PreviewError.galleryFailed(line: #line) }
+        gallery.selectAdjacent(1)
+        guard poster.image === refreshed, caption.stringValue.isEmpty else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        try waitUntil { poster.image?.size.width == 1200 && !caption.stringValue.isEmpty }
+        let secondPoster = poster.image
+        gallery.selectAdjacent(-1)
+        gallery.selectAdjacent(1)
+        gallery.selectAdjacent(-1)
+        guard poster.image === secondPoster else { throw PreviewError.galleryFailed(line: #line) }
+        try waitUntil { caption.stringValue.contains("f/7.1") }
+        try Data().write(to: second)
+        gallery.selectAdjacent(1)
+        try waitUntil { poster.image == nil && caption.stringValue == "Preview unavailable" }
+        gallery.selectAdjacent(-1)
+        try waitUntil { poster.image != nil && caption.stringValue.contains("f/7.1") }
+        print("Verified Preview retention during navigation, sorting and filtering, refresh and corrupt-file recovery.")
     }
 
     /// Ensures native click states, unobscured layout, larger fit images, and painting without status mutations.
@@ -674,12 +693,12 @@ enum RenderPreviews {
         print("Verified gallery gestures, Command-A, cancellation, copies, partial moves, retry and wraparound.")
     }
 
-    /// Ensures Gallery defaults to Preview and its grid preserves ratings, selection, filters, and Trash restrictions.
+    /// Ensures Gallery loads the whole folder and preserves ratings, selection, filters, and Trash restrictions.
     private static func verifyGallery(fixture: URL, output: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let urls = (1...80).map { folder.appendingPathComponent("photo\($0).png") }
-        for (index, url) in urls.enumerated() {
+        for (index, url) in urls.dropLast().enumerated() {
             if index < 6 {
                 try makeFixture(at: url, rating: (index + 1) % 6, orientation: index == 1 ? 6 : 1)
             } else {
@@ -687,7 +706,8 @@ enum RenderPreviews {
             }
         }
         try Data().write(to: folder.appendingPathComponent("broken.jpg"))
-        let viewer = ViewerController()
+        let loader = ThumbnailLoader()
+        let viewer = ViewerController(thumbnailLoader: loader, automaticallyRefresh: false)
         guard let window = viewer.window, let root = window.contentView,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first,
@@ -729,6 +749,10 @@ enum RenderPreviews {
             gallery.isHidden, !canvas.isHidden, canvas.image != nil
         else { throw PreviewError.galleryFailed(line: #line) }
         viewer.useAuthorizedFolder(FileAccess(url: folder))
+        try waitUntil { viewer.recordedEntry(at: urls[1])?.rating == 2 }
+        // Enter Gallery before the rescan returns. Prefetch must include the new offscreen file.
+        try FileManager.default.copyItem(at: fixture, to: urls[urls.count - 1])
+        viewer.refreshMedia()
         viewer.toggleGallery()
         guard viewer.selectedGalleryLayout == .preview, layouts.selectedIndex == 0,
             layouts.buttons.map({ $0.accessibilityLabel() }) == ["Preview (⌘2)", "Rows (⌘1)"]
@@ -752,6 +776,19 @@ enum RenderPreviews {
             descendants(gallery).compactMap { $0 as? GalleryThumbnailView }.contains { $0.failed }
         }
         try waitUntil { thumbnailsReady() }
+        // All but one synthetic photo are landscape. Check the entire cache before scrolling the grid.
+        let landscape = try ImageLoader.thumbnail(at: urls[0])
+        let portrait = try ImageLoader.thumbnail(at: urls[1])
+        let expectedBytes =
+            landscape.bytesPerRow * landscape.height * (urls.count - 1)
+            + portrait.bytesPerRow * portrait.height
+        var folderReady = false
+        let check = Task {
+            while await loader.cachedBytes != expectedBytes { try await Task.sleep(for: .milliseconds(20)) }
+            folderReady = true
+        }
+        defer { check.cancel() }
+        try waitUntil { folderReady }
         // Overlay geometry must locate the actual pixels, including the rotated portrait fixture.
         for index in 1...6 {
             guard

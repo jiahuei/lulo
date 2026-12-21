@@ -15,7 +15,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private let canvas = ImageCanvas()
     private(set) var movie = MovieView(frame: .zero)
     private var previousMovie = MovieView(frame: .zero)
-    private let thumbnailLoader = ThumbnailLoader()
+    private let thumbnailLoader: ThumbnailLoader
     private lazy var gallery = GalleryView(loader: thumbnailLoader)
     private let galleryButton = CapsuleButton()
     private var galleryVisible = false
@@ -57,6 +57,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var sliderWidth: NSLayoutConstraint?
     private var breadcrumbWidth: NSLayoutConstraint?
     private var thumbnailTask: Task<Void, Never>?
+    private var folderThumbnailTask: Task<Void, Never>? {
+        didSet { oldValue?.cancel() }
+    }
     private var posterTask: Task<Void, Never>?
     private var presentationKey = ""
     private var manualRefresh = false
@@ -104,6 +107,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     init(
         imageStore: ImageStore = ImageStore(),
+        thumbnailLoader: ThumbnailLoader = ThumbnailLoader(),
         discoverContents: @escaping DiscoverContents = {
             try MediaLoader.contents(of: $0, isCancelled: $1, onListing: $2)
         },
@@ -111,6 +115,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         automaticallyRefresh: Bool = true
     ) {
         self.imageStore = imageStore
+        self.thumbnailLoader = thumbnailLoader
         self.moveToTrash = moveToTrash
         self.discoverContents = discoverContents
         self.automaticallyRefresh = automaticallyRefresh
@@ -138,6 +143,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     override func showWindow(_ sender: Any?) {
         if window?.isVisible == false { canvas.resetZoom() }
         super.showWindow(sender)
+        prefetchGalleryThumbnails()
     }
 
     private func buildInterface() {
@@ -718,6 +724,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     private func discoverFolder() {
+        folderThumbnailTask = nil
         guard let access = folderAccess else { return }
         let generation = session.generation
         let currentRefresh = refreshRequest
@@ -806,6 +813,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
         // Loading a new selection also updates the status and Gallery.
         if session.selectedURL != selected { loadSelection(keepingUnreadImage: true) } else { updateStatus() }
+        prefetchGalleryThumbnails()
         prefetchNeighbor()
     }
 
@@ -946,6 +954,19 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     /// The session's entry for a file. Preview checks use it to see when a hidden read has recorded the rating.
     func recordedEntry(at url: URL) -> MediaEntry? { session.entries.first { $0.url == url } }
+
+    private func prefetchGalleryThumbnails() {
+        // Start once per listing, independent of filters and metadata. During a refresh, Gallery
+        // still displays the old list, so wait for the new files before starting the pass.
+        guard folderThumbnailTask == nil, galleryVisible, window?.isVisible == true, let folderAccess,
+            readingDetails || (folderScanned && !refreshingFolder), !session.entries.isEmpty
+        else { return }
+        folderThumbnailTask = Task(priority: .utility) {
+            [thumbnailLoader, entries = session.entries, fileAccess, thumbnailGeneration] in
+            await thumbnailLoader.prefetch(
+                entries, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration)
+        }
+    }
 
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
@@ -1273,11 +1294,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             prefetchTask?.cancel()
             request += 1
         } else {
+            folderThumbnailTask = nil
             gallery.clear()
             // Opening the default file makes it the user's choice, so later metadata must not replace it.
             if let url = session.selectedURL { session.select(url) }
         }
         updateStatus(focusViewer: true)
+        prefetchGalleryThumbnails()
     }
 }
 
@@ -1396,6 +1419,13 @@ extension ViewerController {
         let loader = thumbnailLoader
         let renderer = backgroundRenderer
         let generation = thumbnailGeneration
+        // Either size can supply the poster. Only clear the previous picture if both attempts fail.
+        let loadFullPreview = preview && !MediaFormat.isMovie(url)
+        var remainingAttempts = loadFullPreview ? 2 : 1
+        func previewFailed(_ gallery: GalleryView) {
+            remainingAttempts -= 1
+            if remainingAttempts == 0 { gallery.previewFailed() }
+        }
         thumbnailTask = Task { [weak self] in
             do {
                 let thumbnail = try await loader.load(at: url, access: access, generation: generation)
@@ -1408,11 +1438,11 @@ extension ViewerController {
                 }
             } catch {
                 guard !Task.isCancelled, let self, self.presentationKey == key else { return }
-                if preview { self.gallery.previewFailed() }
+                if preview { previewFailed(self.gallery) }
                 if blur { self.background.setImages(nil) }
             }
         }
-        if preview, !MediaFormat.isMovie(url) {
+        if loadFullPreview {
             let store = imageStore
             let generation = cacheGeneration
             posterTask = Task { [weak self] in
@@ -1422,13 +1452,14 @@ extension ViewerController {
                     self.gallery.showPreview(loaded.image, details: loaded.details)
                 } catch {
                     guard !Task.isCancelled, let self, self.presentationKey == key else { return }
-                    self.gallery.previewFailed()
+                    previewFailed(self.gallery)
                 }
             }
         }
     }
 
     func windowWillClose(_ notification: Notification) {
+        folderThumbnailTask = nil
         movie.pausePlayback()
         manualRefresh = false
         updateRefreshAnimation()
