@@ -275,7 +275,7 @@ Before working on the app or its domain code, read and follow `docs/CONVENTIONS.
 
 ## Image Viewer Invariants
 
-- Viewing never modifies, moves, renames, or deletes source images. The explicit, confirmed Move to Trash command is the only allowed mutation; it moves one selected image to macOS Trash without permanent deletion. Keep read/write access limited to user-selected files and folders.
+- Viewing never modifies, moves, renames, or deletes source images. Gallery may copy or move selected media files only to a user-confirmed destination folder without overwriting existing files. The separate, confirmed Move to Trash command moves one selected image to macOS Trash without permanent deletion. Keep read/write access limited to user-selected files and folders.
 - Access only user-authorized files and folders. Opening a single file does not imply permission to browse its siblings; request folder access when needed.
 - Pair successful security-scoped access with release after all dependent work finishes. Add persisted bookmarks only when persistent access is part of the product scope.
 - Decode off the main actor, bound decoded-image memory, and prevent stale asynchronous results from replacing the current selection.

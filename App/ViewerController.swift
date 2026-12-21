@@ -29,6 +29,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private let browsePopover = NSPopover()
     private let filterSummary = NSTextField(labelWithString: "")
     private let status = NSTextField(labelWithString: "")
+    private let copyFiles = NSButton(title: "Copy to…", target: nil, action: nil)
+    private let moveFiles = NSButton(title: "Move to…", target: nil, action: nil)
+    private var transferProgress: String?
     private let zoomLabel = NSTextField(labelWithString: "")
     private let metadataPanel = MetadataPanel()
     private let breadcrumb = BreadcrumbView()
@@ -209,7 +212,16 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         filterSummary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let footer = NSStackView(views: [status, filterSummary, spacer, zoomLabel])
+        status.lineBreakMode = .byTruncatingMiddle
+        for button in [copyFiles, moveFiles] {
+            button.target = self
+            button.controlSize = .small
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        copyFiles.action = #selector(copySelection)
+        moveFiles.action = #selector(moveSelection)
+        let footer = NSStackView(views: [status, filterSummary, spacer, copyFiles, moveFiles, zoomLabel])
+        footer.setCustomSpacing(6, after: copyFiles)
         footer.spacing = 14
         footer.detachesHiddenViews = true
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 20, bottom: 4, right: 20)
@@ -245,10 +257,21 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         movie.navigate = canvas.navigate
         previousMovie.navigate = canvas.navigate
         canvas.modeChanged = { [weak self] mode in self?.display.selectedIndex = mode == .fit ? 0 : 1 }
-        gallery.selectionChanged = { [weak self] url in
+        gallery.selectionChanged = { [weak self] url, extending in
             guard let self else { return }
+            let fromFolder = self.selectedGalleryFolder != nil
             self.selectedFolder = self.folders.contains(url) ? url : nil
-            if self.selectedFolder == nil { self.session.select(url) }
+            if self.selectedFolder == nil {
+                self.session.select(url, extending: extending && !fromFolder)
+            } else if let focus = self.session.selectedURL {
+                self.session.select(focus)
+            }
+            self.updateStatus()
+        }
+        gallery.filesSelected = { [weak self] files, focus in
+            guard let self else { return }
+            self.selectedFolder = nil
+            self.session.selectFiles(files, focusing: focus)
             self.updateStatus()
         }
         gallery.openSelection = { [weak self] in self?.openGallerySelection() }
@@ -370,9 +393,86 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func showMetadata(_ details: ImageDetails) { metadataPanel.show(details) }
 
+    var canTransferSelection: Bool {
+        galleryVisible && selectedGalleryFolder == nil && !session.selectedURLs.isEmpty
+            && window?.isVisible == true && canRefresh
+    }
+
+    @objc func copySelection() { chooseDestination(for: .copy) }
+    @objc func moveSelection() { chooseDestination(for: .move) }
+
+    private func chooseDestination(for action: MediaTransfer.Action) {
+        guard canTransferSelection, let window, let folderAccess, let focus = session.selectedURL else { return }
+        let files = session.selectedURLs
+        let verb = action == .copy ? "Copy" : "Move"
+        let subject = files.count == 1 ? "“\(focus.lastPathComponent)”" : "\(files.count) selected files"
+        let panel = NSOpenPanel()
+        folderPanel = panel
+        panel.prompt = verb
+        panel.message = "\(verb) \(subject) to the chosen folder. Existing files will be skipped."
+        panel.directoryURL = folderAccess.url
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, self.folderPanel === panel else { return }
+            self.folderPanel = nil
+            guard response == .OK, let url = panel.url else { return }
+            guard self.session.selectedURLs == files else {
+                self.status.stringValue = "Selection changed. Check the selected files and try again."
+                return
+            }
+            self.transferSelection(action, to: FileAccess(url: url))
+        }
+    }
+
+    /// The destination comes from the confirmed folder panel, or a temporary folder in native checks.
+    func transferSelection(_ action: MediaTransfer.Action, to destination: FileAccess) {
+        guard galleryVisible, selectedGalleryFolder == nil, let source = folderAccess,
+            !trashInProgress, transferProgress == nil, !session.selectedURLs.isEmpty
+        else { return }
+        guard !source.url.hasSamePath(as: destination.url) else {
+            status.stringValue = "Choose a different destination folder."
+            return
+        }
+        let files = session.visibleEntries.compactMap { session.selectedURLs.contains($0.url) ? $0.url : nil }
+        let generation = session.generation
+        let count = "\(files.count) \(files.count == 1 ? "file" : "files")"
+        transferProgress = (action == .copy ? "Copying " : "Moving ") + count + "…"
+        updateStatus()
+        Task { [weak self] in
+            let result = await MediaTransfer().perform(action, files: files, from: source, to: destination)
+            guard let self else { return }
+            self.transferProgress = nil
+            if self.session.generation == generation, action == .move, !result.completed.isEmpty {
+                self.worker.cancelAllOperations()
+                self.refreshRequest += 1
+                self.automaticRefreshTask?.cancel()
+                let previous = self.session.selectedURL
+                self.session.removeEntries(at: result.completed)
+                if let openedURL = self.openedURL, result.completed.contains(openedURL) { self.fileAccess = nil }
+                if previous != self.session.selectedURL { self.loadSelection() }
+                self.discoverFolder()
+            }
+            self.updateStatus()
+            if !result.failures.isEmpty, let window = self.window {
+                let alert = NSAlert()
+                let verb = action == .copy ? "copy" : "move"
+                alert.messageText = "Could not \(verb) \(result.failures.count) of \(count)"
+                let more = result.failures.count - 5
+                alert.informativeText =
+                    result.failures.prefix(5).joined(separator: "\n")
+                    + (more > 0 ? "\n…and \(more) more." : "")
+                _ = await alert.beginSheetModal(for: window)
+            } else if self.session.generation == generation, self.galleryVisible {
+                self.status.stringValue = (action == .copy ? "Copied " : "Moved ") + count
+            }
+        }
+    }
+
     var canTrashCurrentMedia: Bool {
-        !galleryVisible && session.selectedURL != nil && canvas.image != nil && !canvas.isLoading && !trashInProgress
-            && window?.isVisible == true && window?.attachedSheet == nil
+        !galleryVisible && session.selectedURL != nil && canvas.image != nil && !canvas.isLoading && canRefresh
+            && window?.isVisible == true
     }
 
     @objc func trashCurrentMedia() {
@@ -547,7 +647,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     var canRefresh: Bool {
-        (openedURL != nil || folderAccess != nil) && !trashInProgress && window?.attachedSheet == nil
+        (openedURL != nil || folderAccess != nil) && !trashInProgress && transferProgress == nil
+            && window?.attachedSheet == nil
     }
 
     @objc func refreshMedia() {
@@ -639,7 +740,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                     _ = Task { @MainActor [weak self] in
                         try? await Task.sleep(until: listingDeadline, clock: .continuous)
                         guard let self, self.session.generation == generation, !operation.isCancelled,
-                            !self.folderScanned
+                            self.refreshRequest == currentRefresh, !self.folderScanned
                         else { return }
                         self.show(listing, scanned: false)
                     }
@@ -656,7 +757,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 guard !operation.isCancelled else { return }
                 _ = Task { @MainActor [weak self] in
                     guard let self, self.session.generation == generation, !operation.isCancelled else { return }
-                    if self.refreshRequest == currentRefresh { self.refreshingFolder = false }
+                    guard self.refreshRequest == currentRefresh else { return }
+                    self.refreshingFolder = false
                     switch result {
                     case .success(let contents):
                         self.show(contents, scanned: true)
@@ -894,8 +996,16 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         if galleryVisible, let folderAccess {
             window?.title = folderAccess.url.lastPathComponent
         }
-        if galleryVisible, let selectedGalleryFolder {
+        for button in [copyFiles, moveFiles] {
+            button.isHidden = !galleryVisible
+            button.isEnabled = canTransferSelection
+        }
+        if galleryVisible, let transferProgress {
+            status.stringValue = transferProgress
+        } else if galleryVisible, let selectedGalleryFolder {
             status.stringValue = selectedGalleryFolder.lastPathComponent
+        } else if galleryVisible && session.selectedURLs.count > 1 {
+            status.stringValue = "\(session.selectedURLs.count) selected"
         } else if let index = entries.firstIndex(where: { $0.url == session.selectedURL }) {
             status.stringValue = "\(index + 1) of \(entries.count)"
         } else {
@@ -931,7 +1041,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         if galleryVisible, let folderAccess {
             gallery.update(
                 media: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
-                folderAccess: folderAccess,
+                selectedFiles: session.selectedURLs, folderAccess: folderAccess,
                 fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
                 totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
                 readingDetails: readingDetails,
@@ -1306,7 +1416,7 @@ extension ViewerController {
     func windowDidResize(_ notification: Notification) { updatePresentationControls() }
 
     func windowDidEndSheet(_ notification: Notification) {
-        // Completion handlers can run while attachedSheet still disables Refresh and Trash.
+        // Completion handlers can run while attachedSheet still disables Refresh and file operations.
         updateStatus()
     }
 }

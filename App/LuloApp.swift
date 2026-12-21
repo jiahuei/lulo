@@ -51,10 +51,16 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         file.submenu = NSMenu(title: "File")
         file.submenu?.addItem(withTitle: "Open…", action: #selector(openMedia), keyEquivalent: "o")
         file.submenu?.addItem(withTitle: "Allow Folder Navigation…", action: #selector(allowFolder), keyEquivalent: "")
+        file.submenu?.addItem(withTitle: "Copy to Folder…", action: #selector(copySelection), keyEquivalent: "")
+        file.submenu?.addItem(withTitle: "Move to Folder…", action: #selector(moveSelection), keyEquivalent: "")
         file.submenu?.addItem(withTitle: "Move to Trash…", action: #selector(trashMedia), keyEquivalent: "\u{8}")
         file.submenu?.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(file)
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        edit.submenu?.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        menu.addItem(edit)
         let view = NSMenuItem()
         view.submenu = NSMenu(title: "View")
         view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshMedia), keyEquivalent: "r")
@@ -91,6 +97,9 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
         if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
+        if menuItem.action == #selector(copySelection) || menuItem.action == #selector(moveSelection) {
+            return viewer?.canTransferSelection == true
+        }
         if menuItem.action == #selector(trashMedia) { return viewer?.canTrashCurrentMedia == true }
         if menuItem.action == #selector(refreshMedia) { return viewer?.canRefresh == true }
         // In Gallery, these commands step through folders as well as files.
@@ -119,6 +128,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc private func smallerThumbnails() { viewer?.smallerThumbnails() }
     @objc private func toggleVideoThumbnails() { viewer?.toggleVideoThumbnails() }
     @objc private func toggleBlurredBackground() { viewer?.toggleBlurredBackground() }
+    @objc private func copySelection() { viewer?.copySelection() }
+    @objc private func moveSelection() { viewer?.moveSelection() }
     @objc private func trashMedia() { viewer?.trashCurrentMedia() }
     @objc private func refreshMedia() { viewer?.refreshMedia() }
     @objc private func allowFolder() { viewer?.allowFolderNavigation() }

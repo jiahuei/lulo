@@ -31,6 +31,14 @@ public enum MediaLoader {
         throw MediaLoadError.unsupported
     }
 
+    static func requireRegularFile(_ url: URL) throws {
+        // Recheck the current file type before a transfer or Trash, even if the URL cached earlier metadata.
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw MediaLoadError.unsupported
+        }
+    }
+
     static func validateStillImage(_ url: URL) throws -> MediaFormat {
         let format = try validateFormat(url)
         guard !format.isMovie else { throw MediaLoadError.unsupported }

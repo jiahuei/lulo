@@ -14,6 +14,7 @@ Built with native macOS controls, Lulo keeps your images front and center. No ed
 - **See embedded star ratings** in both Gallery and the image view.
 - **Inspect embedded metadata**, including camera settings, capture dates, and location when available.
 - **Sort** by name, capture time, star rating, or file type, and **filter** by rating and file type.
+- **Copy or move a shortlist** in Gallery. In Sort & Filter, check 3 Stars, 4 Stars and 5 Stars for three stars or higher. Press Command-A to select all matching files, drag a box, or use Shift-click or Shift-arrow to select a range. Choose **Copy to…** or **Move to…** and pick a destination folder.
 - **Move unwanted images to Trash** with a confirmation and Command-Delete.
 - **Keep your sorting preferences** between launches. Viewing starts in Fit to Window; navigation preserves the selected fit/100% mode and relative viewing position.
 
