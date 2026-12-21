@@ -41,6 +41,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
     private var fileAccess: FileAccess?
     private var generation = 0
+    // Keep this index paired with the current entries. Replace both before AppKit can ask for
+    // selectedURL during a reload, and reset the index before clearing the entries.
     private var selectedIndex: Int?
     private var selectedURL: URL? { selectedIndex.map { entries[$0].url } }
     private var lastSize = NSSize.zero
@@ -233,6 +235,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             }
         collection.readingDetails = readingDetails
         let previousSelection = self.selectedURL
+        self.entries = entries
         selectedIndex = entries.firstIndex { $0.url == selectedURL }
         presentation = mode
         targetSize = size
@@ -240,7 +243,6 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.targetSize = size
         collectionLayout.folderCount = folders.count
         if changed || layoutChanged {
-            self.entries = entries
             self.generation = generation
             if changed {
                 collectionLayout.aspectRatios = entries.map { entry in
@@ -603,6 +605,7 @@ private final class GalleryCollectionView: NSCollectionView, NSMenuItemValidatio
             clicked?(path.item, [])
             openSelection?()
         } else {
+            // A press can become a box drag. Wait for mouse-up before replacing the current selection.
             dragOrigin = point
             addsToSelection = !event.modifierFlags.isDisjoint(with: [.shift, .command])
         }

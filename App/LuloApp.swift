@@ -1,10 +1,17 @@
 import AppKit
 import LuloCore
 
-@main
+// The native preview harness supplies its own entry point and exercises this delegate's menus.
+#if !LULO_PREVIEWS
+    @main
+#endif
 @MainActor
 final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var viewer: ViewerController?
+
+    init(viewer: ViewerController? = nil) {
+        self.viewer = viewer
+    }
 
     static func main() {
         let app = NSApplication.shared
@@ -61,7 +68,10 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let view = NSMenuItem()
         view.submenu = NSMenu(title: "View")
         view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshMedia), keyEquivalent: "r")
+        // The window controller also responds to toggleGallery. Target the delegate so its menu
+        // validation runs even when the viewer is first in the responder chain.
         view.submenu?.addItem(withTitle: "Toggle Gallery", action: #selector(toggleGallery), keyEquivalent: "g")
+            .target = self
         view.submenu?.addItem(
             withTitle: "Parent Folder", action: #selector(openParentFolder),
             keyEquivalent: "\u{F700}")
@@ -92,6 +102,8 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleGallery) { return viewer?.canToggleGallery == true }
+        if menuItem.action == #selector(allowFolder) { return viewer?.canAllowFolderNavigation == true }
         if menuItem.action == #selector(toggleMetadata) { return viewer?.imageControlsEnabled == true }
         if menuItem.action == #selector(openParentFolder) { return viewer?.canOpenParentFolder == true }
         if menuItem.action == #selector(copySelection) || menuItem.action == #selector(moveSelection) {

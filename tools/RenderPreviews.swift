@@ -1349,7 +1349,25 @@ enum RenderPreviews {
         try checkPortrait(at: 0)
     }
 
-    /// Ensures Trash confirmation, cancellation, failure, navigation, and stale completion use the captured image.
+    /// Checks the same menu items AppKit validates when the user opens File or View.
+    private static func verifyNavigationCommands(
+        in window: NSWindow, gallery: Bool, allowFolder: Bool, line: Int = #line
+    ) throws {
+        guard let menu = NSApp.mainMenu,
+            let file = menu.items.compactMap(\.submenu).first(where: { $0.title == "File" }),
+            let view = menu.items.compactMap(\.submenu).first(where: { $0.title == "View" }),
+            let toggle = view.item(withTitle: "Toggle Gallery"),
+            let allow = file.item(withTitle: "Allow Folder Navigation…"),
+            let button = toolbarControl(window, "Gallery") as? NSButton
+        else { throw PreviewError.navigationCommandsFailed(line: line) }
+        file.update()
+        view.update()
+        guard toggle.isEnabled == gallery, button.isEnabled == gallery, allow.isEnabled == allowFolder else {
+            throw PreviewError.navigationCommandsFailed(line: line)
+        }
+    }
+
+    /// Ensures Trash confirmation, cancellation, failure, navigation and the final single-file empty state work.
     private static func verifyTrashAction(fixture: URL, output: URL) throws {
         let root = try temporaryFolder()
         let folder = root.appendingPathComponent("images")
@@ -1363,6 +1381,16 @@ enum RenderPreviews {
         for url in [first, second, replacement] { try FileManager.default.copyItem(at: fixture, to: url) }
         let operation = TrashPreviewOperation(destination: discarded)
         let viewer = ViewerController(moveToTrash: { try await operation.move($0, access: $1) })
+        let app = LuloApp(viewer: viewer)
+        let previousDelegate = NSApp.delegate
+        let previousMenu = NSApp.mainMenu
+        NSApp.delegate = app
+        defer {
+            NSApp.mainMenu = previousMenu
+            NSApp.delegate = previousDelegate
+            withExtendedLifetime(app) {}
+        }
+        app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
         guard let window = viewer.window, let content = window.contentView,
             let canvas = descendants(content).compactMap({ $0 as? ImageCanvas }).first,
             let trash = toolbarControl(window, "Trash") as? NSButton
@@ -1382,6 +1410,7 @@ enum RenderPreviews {
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "1 of 2" }
         }
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: false)
         trash.performClick(nil)
         settle()
         guard let sheet = window.attachedSheet else { throw PreviewError.trashFailed }
@@ -1413,15 +1442,32 @@ enum RenderPreviews {
         guard window.title == "new.png", FileManager.default.fileExists(atPath: replacement.path) else {
             throw PreviewError.trashFailed
         }
+        // Only the replacement file is authorized. Its parent is still available to request before Trash.
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: true)
         try confirmTrash()
         try operation.succeed()
         try waitUntil {
             descendants(content).compactMap { $0 as? NSTextField }.contains { $0.stringValue == "No files remaining" }
         }
-        guard !viewer.canTrashCurrentMedia, !trash.isEnabled, canvas.image == nil else {
-            throw PreviewError.trashFailed
-        }
-        print("Verified Trash confirmation, cancellation, failure, next selection, last image, and stale completion.")
+        try verifyNavigationCommands(in: window, gallery: false, allowFolder: false)
+        let formats = MediaFormat.allCases.map(\.rawValue).joined(separator: " · ")
+        guard !viewer.canTrashCurrentMedia, !trash.isEnabled, canvas.image == nil, !viewer.canRefresh,
+            canvas.message.button.title == "Open File", !canvas.message.button.isHiddenOrHasHiddenAncestor,
+            canvas.message.button.isEnabled,
+            descendants(content).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == formats })
+        else { throw PreviewError.trashFailed }
+        // The same empty state keeps Gallery available when the folder has its own grant.
+        let last = folder.appendingPathComponent("last.png")
+        try FileManager.default.copyItem(at: fixture, to: last)
+        viewer.open(folder)
+        try waitUntil { viewer.recordedEntry(at: last)?.pixelSize != nil }
+        viewer.toggleGallery()
+        try waitUntil { viewer.canTrashCurrentMedia }
+        try confirmTrash()
+        try operation.succeed()
+        try waitUntil { canvas.message.headline == "No files remaining" && viewer.canRefresh }
+        try verifyNavigationCommands(in: window, gallery: true, allowFolder: false)
+        print("Verified Trash confirmation, cancellation, failure, navigation, empty states and stale completion.")
     }
 
     /// Ensures mouse hit testing and native tracking select each layout once, including after a toolbar update.
@@ -2863,6 +2909,7 @@ enum RenderPreviews {
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
         case galleryRatingPlacementFailed
         case missingSheetButton(line: Int)
+        case navigationCommandsFailed(line: Int)
         case trashFailed
         case movieFailed(line: Int)
         case refreshFailed(line: Int)

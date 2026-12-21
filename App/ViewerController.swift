@@ -547,6 +547,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         automaticRefreshTask?.cancel()
         let previous = session.selectedURL
         session.removeEntries(at: urls)
+        // Release the removed file's grant so navigation cannot request its old parent.
+        // A separate folder grant still permits browsing even when the folder is empty.
         if let openedURL, urls.contains(openedURL) { fileAccess = nil }
         if previous != session.selectedURL { loadSelection() }
         discoverFolder()
@@ -651,8 +653,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         return true
     }
 
+    var canAllowFolderNavigation: Bool { folderAccess == nil && openedURL != nil }
+
     @objc func allowFolderNavigation() {
-        guard folderAccess == nil, let openedURL else { return }
+        guard canAllowFolderNavigation, let openedURL else { return }
         requestFolder(openedURL.deletingLastPathComponent().standardizedFileURL)
     }
 
@@ -988,7 +992,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private func updateStatus(focusViewer: Bool = false) {
         updateSurfaces(focus: focusViewer)
         let entries = session.visibleEntries
-        galleryButton.isEnabled = galleryVisible ? session.selectedURL != nil : openedURL != nil || folderAccess != nil
+        galleryButton.isEnabled = canToggleGallery
         parentFolder.isHidden = !galleryVisible
         parentFolder.isEnabled = canOpenParentFolder
         display.isEnabled = imageControlsEnabled
@@ -1149,6 +1153,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         guard imageControlsEnabled else { return }
         session.sidebarVisible.toggle()
         updateStatus()
+    }
+
+    var canToggleGallery: Bool {
+        galleryVisible ? session.selectedURL != nil : openedURL != nil || folderAccess != nil
     }
 
     @objc func toggleGallery() {
