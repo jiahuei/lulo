@@ -3,7 +3,7 @@ import Testing
 
 @testable import LuloImaging
 
-/// Ensures transfers preserve bytes, leave unselected files alone and continue past name conflicts.
+/// Ensures transfers preserve bytes, skip unselected files and allow retrying just the failed file after a conflict.
 @Test(arguments: [MediaTransfer.Action.copy, .move])
 func transferGalleryFiles(_ action: MediaTransfer.Action) async throws {
     let folder = try temporaryTestFolder()
@@ -22,8 +22,11 @@ func transferGalleryFiles(_ action: MediaTransfer.Action) async throws {
     try bytes.write(to: conflict)
     try Data([4]).write(to: existing)
 
-    let result = await MediaTransfer().perform(
-        action, files: [image, conflict, movie], from: FileAccess(url: folder), to: FileAccess(url: destination))
+    let files = [image, conflict, movie]
+    let source = FileAccess(url: folder)
+    let target = FileAccess(url: destination)
+    let transfer = MediaTransfer()
+    let result = await transfer.perform(action, files: files, from: source, to: target)
     #expect(result.completed == [image, movie])
     #expect(result.failures.count == 1)
     #expect(result.failures.first?.contains("duplicate.png") == true)
@@ -32,7 +35,13 @@ func transferGalleryFiles(_ action: MediaTransfer.Action) async throws {
     #expect(try Data(contentsOf: skipped) == bytes)
     #expect(try Data(contentsOf: destination.appendingPathComponent("photo.png")) == bytes)
     #expect(try Data(contentsOf: destination.appendingPathComponent("clip.MOV")) == Data([1, 2, 3]))
-    for file in [image, movie] {
+    let retryFiles = files.filter { !result.completed.contains($0) }
+    try FileManager.default.removeItem(at: existing)
+    let retry = await transfer.perform(action, files: retryFiles, from: source, to: target)
+    #expect(retry.failures.isEmpty)
+    #expect(retry.completed == [conflict])
+    #expect(try Data(contentsOf: existing) == bytes)
+    for file in files {
         #expect(FileManager.default.fileExists(atPath: file.path) == (action == .copy))
     }
 }

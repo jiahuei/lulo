@@ -3,6 +3,12 @@ import LuloCore
 import LuloImaging
 import UniformTypeIdentifiers
 
+extension MediaTransfer.Action {
+    fileprivate var verb: String { self == .copy ? "Copy" : "Move" }
+    fileprivate var progress: String { self == .copy ? "Copying" : "Moving" }
+    fileprivate var completed: String { self == .copy ? "Copied" : "Moved" }
+}
+
 @MainActor
 final class ViewerController: NSWindowController, NSWindowDelegate {
     private var session = ViewingSession(preferences: Preferences(defaults: .standard))
@@ -31,7 +37,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private let status = NSTextField(labelWithString: "")
     private let copyFiles = NSButton(title: "Copy to…", target: nil, action: nil)
     private let moveFiles = NSButton(title: "Move to…", target: nil, action: nil)
-    private var transferProgress: String?
+    private var transfer: (action: MediaTransfer.Action, count: String)?
+    private var transferResult: (selection: Set<URL>, message: String)?
     private let zoomLabel = NSTextField(labelWithString: "")
     private let metadataPanel = MetadataPanel()
     private let breadcrumb = BreadcrumbView()
@@ -74,6 +81,10 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var selectedFolder: URL?
     private var selectedGalleryFolder: URL? {
         selectedFolder ?? (session.selectedURL == nil ? folders.first : nil)
+    }
+
+    private var gallerySelection: Set<URL> {
+        selectedGalleryFolder.map { [$0] } ?? session.selectedURLs
     }
 
     private var folderPanel: NSOpenPanel?
@@ -393,9 +404,14 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func showMetadata(_ details: ImageDetails) { metadataPanel.show(details) }
 
+    private var fileOperationsIdle: Bool { !trashInProgress && transfer == nil }
+
+    private var hasTransferableSelection: Bool {
+        galleryVisible && selectedGalleryFolder == nil && !session.selectedURLs.isEmpty && !readingDetails
+    }
+
     var canTransferSelection: Bool {
-        galleryVisible && selectedGalleryFolder == nil && !session.selectedURLs.isEmpty
-            && window?.isVisible == true && canRefresh
+        hasTransferableSelection && window?.isVisible == true && canRefresh
     }
 
     @objc func copySelection() { chooseDestination(for: .copy) }
@@ -404,12 +420,11 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private func chooseDestination(for action: MediaTransfer.Action) {
         guard canTransferSelection, let window, let folderAccess, let focus = session.selectedURL else { return }
         let files = session.selectedURLs
-        let verb = action == .copy ? "Copy" : "Move"
         let subject = files.count == 1 ? "“\(focus.lastPathComponent)”" : "\(files.count) selected files"
         let panel = NSOpenPanel()
         folderPanel = panel
-        panel.prompt = verb
-        panel.message = "\(verb) \(subject) to the chosen folder. Existing files will be skipped."
+        panel.prompt = action.verb
+        panel.message = "\(action.verb) \(subject) to the chosen folder. Existing files will be skipped."
         panel.directoryURL = folderAccess.url
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -428,9 +443,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     /// The destination comes from the confirmed folder panel, or a temporary folder in native checks.
     func transferSelection(_ action: MediaTransfer.Action, to destination: FileAccess) {
-        guard galleryVisible, selectedGalleryFolder == nil, let source = folderAccess,
-            !trashInProgress, transferProgress == nil, !session.selectedURLs.isEmpty
-        else { return }
+        // The picker can still be attached during completion, so check the selection and operation separately.
+        guard hasTransferableSelection, fileOperationsIdle, let source = folderAccess else { return }
         guard !source.url.hasSamePath(as: destination.url) else {
             status.stringValue = "Choose a different destination folder."
             return
@@ -438,34 +452,28 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         let files = session.visibleEntries.compactMap { session.selectedURLs.contains($0.url) ? $0.url : nil }
         let generation = session.generation
         let count = "\(files.count) \(files.count == 1 ? "file" : "files")"
-        transferProgress = (action == .copy ? "Copying " : "Moving ") + count + "…"
+        transferResult = nil
+        transfer = (action, count)
         updateStatus()
         Task { [weak self] in
             let result = await MediaTransfer().perform(action, files: files, from: source, to: destination)
             guard let self else { return }
-            self.transferProgress = nil
-            if self.session.generation == generation, action == .move, !result.completed.isEmpty {
-                self.worker.cancelAllOperations()
-                self.refreshRequest += 1
-                self.automaticRefreshTask?.cancel()
-                let previous = self.session.selectedURL
-                self.session.removeEntries(at: result.completed)
-                if let openedURL = self.openedURL, result.completed.contains(openedURL) { self.fileAccess = nil }
-                if previous != self.session.selectedURL { self.loadSelection() }
-                self.discoverFolder()
+            self.transfer = nil
+            if self.session.generation == generation {
+                if action == .move, !result.completed.isEmpty { self.removeFiles(result.completed) }
+                if result.failures.isEmpty, self.galleryVisible {
+                    self.transferResult = (self.gallerySelection, "\(action.completed) \(count)")
+                }
             }
             self.updateStatus()
             if !result.failures.isEmpty, let window = self.window {
                 let alert = NSAlert()
-                let verb = action == .copy ? "copy" : "move"
-                alert.messageText = "Could not \(verb) \(result.failures.count) of \(count)"
+                alert.messageText = "Could not \(action.verb.lowercased()) \(result.failures.count) of \(count)"
                 let more = result.failures.count - 5
                 alert.informativeText =
                     result.failures.prefix(5).joined(separator: "\n")
                     + (more > 0 ? "\n…and \(more) more." : "")
                 _ = await alert.beginSheetModal(for: window)
-            } else if self.session.generation == generation, self.galleryVisible {
-                self.status.stringValue = (action == .copy ? "Copied " : "Moved ") + count
             }
         }
     }
@@ -517,19 +525,9 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
             switch result {
             case .success:
-                // A scan started before the move completed must not reintroduce the removed entry.
-                self.worker.cancelAllOperations()
-                let wasSelected = self.session.selectedURL == url
-                self.session.removeEntry(at: url)
-                if self.folderAccess == nil {
-                    self.changeMonitor = nil
-                    self.automaticRefreshTask?.cancel()
-                }
-                if wasSelected {
-                    self.canvas.image = nil
-                    self.loadSelection()
-                }
-                self.discoverFolder()
+                if self.folderAccess == nil { self.changeMonitor = nil }
+                if self.session.selectedURL == url { self.canvas.image = nil }
+                self.removeFiles([url])
             case .failure(let error):
                 let alert = NSAlert()
                 alert.messageText = "Could not move “\(url.lastPathComponent)” to Trash"
@@ -540,6 +538,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             }
             self.updateStatus()
         }
+    }
+
+    private func removeFiles(_ urls: Set<URL>) {
+        // Cancellation cannot stop a finished scan whose result is already waiting on the main actor.
+        worker.cancelAllOperations()
+        refreshRequest += 1
+        automaticRefreshTask?.cancel()
+        let previous = session.selectedURL
+        session.removeEntries(at: urls)
+        if let openedURL, urls.contains(openedURL) { fileAccess = nil }
+        if previous != session.selectedURL { loadSelection() }
+        discoverFolder()
     }
 
     @objc func openPanel() {
@@ -647,8 +657,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     var canRefresh: Bool {
-        (openedURL != nil || folderAccess != nil) && !trashInProgress && transferProgress == nil
-            && window?.attachedSheet == nil
+        (openedURL != nil || folderAccess != nil) && fileOperationsIdle && window?.attachedSheet == nil
     }
 
     @objc func refreshMedia() {
@@ -1000,8 +1009,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             button.isHidden = !galleryVisible
             button.isEnabled = canTransferSelection
         }
-        if galleryVisible, let transferProgress {
-            status.stringValue = transferProgress
+        if galleryVisible, let transfer {
+            status.stringValue = "\(transfer.action.progress) \(transfer.count)…"
         } else if galleryVisible, let selectedGalleryFolder {
             status.stringValue = selectedGalleryFolder.lastPathComponent
         } else if galleryVisible && session.selectedURLs.count > 1 {
@@ -1012,6 +1021,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             status.stringValue =
                 openedURL == nil && folderAccess == nil
                 ? MediaFormat.allCases.map(\.rawValue).joined(separator: " · ") : "\(entries.count) files"
+        }
+        if let transferResult {
+            if galleryVisible, transferResult.selection == gallerySelection {
+                status.stringValue += " · " + transferResult.message
+            } else {
+                self.transferResult = nil
+            }
         }
         if changeMonitor?.isActive == false {
             status.stringValue += " · Automatic refresh unavailable; use Refresh"
@@ -1041,7 +1057,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         if galleryVisible, let folderAccess {
             gallery.update(
                 media: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
-                selectedFiles: session.selectedURLs, folderAccess: folderAccess,
+                selectedURLs: gallerySelection, folderAccess: folderAccess,
                 fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
                 totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
                 readingDetails: readingDetails,
@@ -1184,6 +1200,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         refreshingFolder = false
         folderScanned = false
         readingDetails = false
+        transferResult = nil
         refreshRequest += 1
         presentationKey = ""
         background.setImages(nil)

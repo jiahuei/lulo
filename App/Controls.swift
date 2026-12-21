@@ -1,5 +1,14 @@
 import AppKit
 
+extension NSMenu {
+    func addEditMenu() {
+        let edit = NSMenuItem()
+        edit.submenu = NSMenu(title: "Edit")
+        edit.submenu?.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
+        addItem(edit)
+    }
+}
+
 extension NSEvent {
     /// Images and movies reserve plain horizontal arrows for file navigation.
     var fileNavigationDelta: Int? {

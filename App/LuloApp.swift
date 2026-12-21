@@ -57,10 +57,7 @@ final class LuloApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         file.submenu?.addItem(
             withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(file)
-        let edit = NSMenuItem()
-        edit.submenu = NSMenu(title: "Edit")
-        edit.submenu?.addItem(withTitle: "Select All", action: #selector(NSResponder.selectAll(_:)), keyEquivalent: "a")
-        menu.addItem(edit)
+        menu.addEditMenu()
         let view = NSMenuItem()
         view.submenu = NSMenu(title: "View")
         view.submenu?.addItem(withTitle: "Refresh", action: #selector(refreshMedia), keyEquivalent: "r")
