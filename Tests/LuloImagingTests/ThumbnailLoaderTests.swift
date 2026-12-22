@@ -727,6 +727,27 @@ func folderThumbnailsShareVisibleWorkAndSkipErrors() async throws {
     #expect(gate.peakCount == 1)
 }
 
+/// Ensures a new order affects only pending files, even when a failed thumbnail could not be cached.
+@Test
+func folderThumbnailsReorderRemainingFiles() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let files = ["broken", "a", "b", "c"].map {
+        MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png)
+    }
+    try Data().write(to: files[0].url)
+    for file in files.dropFirst() { try fixture(at: file.url) }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader { url in
+        gate.enter(url) { _ in false }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    await loader.prefetch(files, folderAccess: FileAccess(url: folder), fileAccess: nil, generation: 0) {
+        gate.decodedURLs.count == 1 ? Array(files.reversed()) : nil
+    }
+    #expect(gate.decodedURLs == [files[0].url, files[3].url, files[2].url, files[1].url])
+}
+
 /// Ensures repeat passes skip evicted versions, while visible requests and changed files still decode.
 @Test
 func folderPrefetchSkipsEvictedVersions() async throws {

@@ -153,12 +153,24 @@ public struct ViewingSession: Sendable {
     // Navigation and status reads share the same order; only its inputs trigger sorting.
     public private(set) var visibleEntries: [MediaEntry] = []
 
+    /// Match the grid first, then apply the same sort and direction to files hidden by filters.
+    public var thumbnailOrder: [MediaEntry] {
+        guard visibleEntries.count != entries.count else { return visibleEntries }
+        return visibleEntries + sorted(entries.filter { !matchesFilter($0) })
+    }
+
     private mutating func rebuildVisibleEntries() {
-        visibleEntries = entries.filter {
-            // A pending rating is unknown, so it must not match the filter for unrated files.
-            (filter.ratings.isEmpty || (!$0.metadataPending && filter.ratings.contains($0.rating ?? 0)))
-                && (filter.formats.isEmpty || filter.formats.contains($0.format))
-        }.sorted { left, right in
+        visibleEntries = sorted(entries.filter(matchesFilter))
+    }
+
+    private func matchesFilter(_ entry: MediaEntry) -> Bool {
+        // A pending rating is unknown, so it must not match the filter for unrated files.
+        (filter.ratings.isEmpty || (!entry.metadataPending && filter.ratings.contains(entry.rating ?? 0)))
+            && (filter.formats.isEmpty || filter.formats.contains(entry.format))
+    }
+
+    private func sorted(_ files: [MediaEntry]) -> [MediaEntry] {
+        files.sorted { left, right in
             let comparison: ComparisonResult
             switch preferences.sort {
             case .name: comparison = .orderedSame

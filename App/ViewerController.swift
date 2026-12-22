@@ -2,6 +2,7 @@ import AppKit
 import LuloCore
 import LuloImaging
 import UniformTypeIdentifiers
+import os
 
 extension MediaTransfer.Action {
     fileprivate var verb: String { self == .copy ? "Copy" : "Move" }
@@ -57,8 +58,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var sliderWidth: NSLayoutConstraint?
     private var breadcrumbWidth: NSLayoutConstraint?
     private var thumbnailTask: Task<Void, Never>?
+    private let pendingThumbnailOrder = OSAllocatedUnfairLock<ViewingSession?>(initialState: nil)
     private var folderThumbnailTask: Task<Void, Never>? {
-        didSet { oldValue?.cancel() }
+        didSet {
+            oldValue?.cancel()
+            if folderThumbnailTask == nil { pendingThumbnailOrder.withLock { $0 = nil } }
+        }
     }
     private var prefetchedListing = false
     private var posterTask: Task<Void, Never>?
@@ -959,16 +964,28 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     func recordedEntry(at url: URL) -> MediaEntry? { session.entries.first { $0.url == url } }
 
     private func prefetchGalleryThumbnails() {
-        // Start once per listing, independent of filters and metadata. During a refresh, Gallery
-        // still displays the old list, so wait for the new files before starting the pass.
-        guard !prefetchedListing, folderThumbnailTask == nil, galleryVisible, window?.isVisible == true,
+        // During refresh the grid still displays the previous listing.
+        guard !prefetchedListing, galleryVisible, window?.isVisible == true,
             let folderAccess,
             readingDetails || (folderScanned && !refreshingFolder)
         else { return }
+        // Publish the latest snapshot without sending the loader back to the main actor for every file.
+        pendingThumbnailOrder.withLock { [session] in $0 = session }
+        guard folderThumbnailTask == nil else { return }
         folderThumbnailTask = Task(priority: .utility) {
-            [weak self, thumbnailLoader, entries = session.entries, fileAccess, thumbnailGeneration] in
+            [weak self, thumbnailLoader, fileAccess, thumbnailGeneration, pendingThumbnailOrder] in
+            let nextOrder: @Sendable () async -> [MediaEntry]? = {
+                let snapshot = pendingThumbnailOrder.withLock { pending -> ViewingSession? in
+                    guard !Task.isCancelled else { return nil }
+                    defer { pending = nil }
+                    return pending
+                }
+                return snapshot?.thumbnailOrder
+            }
+            guard let entries = await nextOrder() else { return }
             await thumbnailLoader.prefetch(
-                entries, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration)
+                entries, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration,
+                updatedOrder: nextOrder)
             if !Task.isCancelled { self?.prefetchedListing = true }
         }
     }
@@ -1162,6 +1179,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         session.preferences.ascending = direction.selectedIndex == 0
         session.preferences.save(to: .standard)
         updateStatus()
+        prefetchGalleryThumbnails()
         prefetchNeighbor()
     }
 
@@ -1180,6 +1198,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         } else {
             updateStatus()
         }
+        prefetchGalleryThumbnails()
         prefetchNeighbor()
     }
 

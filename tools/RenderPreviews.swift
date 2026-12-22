@@ -109,6 +109,7 @@ enum RenderPreviews {
         try verifyObsoleteRefresh(fixture: fixture)
         try verifyGallery(fixture: fixture, output: output)
         try verifySingleGalleryPass(fixture: fixture)
+        try verifyGalleryThumbnailOrder(fixture: fixture)
         try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
         try verifyPreviewFallback(fixture: fixture)
@@ -787,6 +788,71 @@ enum RenderPreviews {
         try waitUntil { viewer.recordedEntry(at: broken)?.pixelSize != nil }
         guard try completedAttempts() == initial + [broken] else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified a single Gallery pass across viewer navigation and one decode after an offscreen repair.")
+    }
+
+    /// Ensures sorting and filtering redirect a running pass while newly visible tiles can load immediately.
+    private static func verifyGalleryThumbnailOrder(fixture: URL) throws {
+        let saved = Preferences(defaults: .standard)
+        Preferences(previewTileSize: 220).save(to: .standard)
+        let folder = try temporaryFolder()
+        defer {
+            saved.save(to: .standard)
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let files = (1...60).map { folder.appendingPathComponent("photo\($0).png") }
+        for file in files { try FileManager.default.copyItem(at: fixture, to: file) }
+        // Supply the files backwards to distinguish Gallery order from directory order.
+        let entries = files.enumerated().reversed().map { index, url in
+            MediaEntry(url: url, format: .png, rating: index.isMultiple(of: 2) ? 5 : 2)
+        }
+        let attempts = OSAllocatedUnfairLock(initialState: [URL]())
+        let resume = DispatchSemaphore(value: 0)
+        let loader = ThumbnailLoader(maxConcurrentDecodes: 2) { url in
+            attempts.withLock { $0.append(url) }
+            if url == files[19], resume.wait(timeout: .now() + 30) == .timedOut {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        }
+        let viewer = ViewerController(
+            thumbnailLoader: loader, discoverContents: { _, _, _ in (entries, []) }, automaticallyRefresh: false)
+        defer {
+            resume.signal()
+            viewer.window?.close()
+        }
+        guard let window = viewer.window, let root = window.contentView,
+            let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.missingWindow }
+        window.setContentSize(NSSize(width: 720, height: 480))
+        let controls = try filterCheckboxes(window)
+        guard let descending = controls["Descending"], let five = controls["5 Stars"] else {
+            throw PreviewError.missingFilterControls(line: #line)
+        }
+        viewer.open(folder)
+        try waitUntil { attempts.withLock { $0.contains(files[19]) } }
+        guard attempts.withLock({ Array($0.suffix(10)) }) == Array(files[10..<20]) else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        descending.performClick(nil)
+        setFilter(five)
+        collection.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .top)
+        // The first matching tile can use the second worker while the background decode is held.
+        try waitUntil {
+            collection.visibleItems().contains {
+                $0.textField?.stringValue == "photo59.png" && $0.imageView?.image != nil
+            }
+        }
+        resume.signal()
+        try waitUntil { attempts.withLock { $0.count == files.count } }
+        // Compare a range that stayed offscreen throughout the control changes.
+        let middle = files[20..<40]
+        let matching = stride(from: 38, through: 20, by: -2).map { files[$0] }
+        let hidden = stride(from: 39, through: 21, by: -2).map { files[$0] }
+        let actual = attempts.withLock { $0 }
+        guard Set(actual) == Set(files), actual.filter({ middle.contains($0) }) == matching + hidden else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        print("Verified visible tile priority and live Gallery reordering with filtered files last.")
     }
 
     /// Ensures Gallery loads the whole folder and preserves ratings, selection, filters, and Trash restrictions.

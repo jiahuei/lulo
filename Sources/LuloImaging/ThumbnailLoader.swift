@@ -74,8 +74,10 @@ public actor ThumbnailLoader {
     }
 
     /// Keep only one background request outstanding so scrolling can use the rest of the pool.
+    /// When the order changes, supply the whole listing in its new order, including filtered files.
     public func prefetch(
-        _ entries: [MediaEntry], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int
+        _ entries: [MediaEntry], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int,
+        updatedOrder: @Sendable () async -> [MediaEntry]? = { nil }
     ) async {
         guard !Task.isCancelled, generation >= self.generation else { return }
         if prefetchFolder != folderAccess.url {
@@ -86,10 +88,19 @@ public actor ThumbnailLoader {
             let listed = Set(entries.lazy.map(\.url))
             evicted = evicted.filter { listed.contains($0.key) }
         }
-        for entry in entries {
-            // Even a long run of cache hits must give visible requests time on this actor.
+        var pending = entries[...]
+        while !pending.isEmpty {
+            // Let visible requests run between consecutive cache hits.
             await Task.yield()
+            // Reorder only the unvisited suffix. Restarting the pass would retry failed thumbnails
+            // and revalidate every cached or evicted file that we already checked.
+            let replacement = await updatedOrder()
             guard !Task.isCancelled, generation >= self.generation, prefetchFolder == folderAccess.url else { return }
+            if let replacement {
+                let remaining = Set(pending.lazy.map(\.url))
+                pending = replacement.filter { remaining.contains($0.url) }[...]
+            }
+            guard let entry = pending.popFirst() else { return }
             // A repeat scan of an oversized folder would otherwise evict every remaining hit in turn.
             if generation == self.generation, let stamp = evicted[entry.url],
                 (try? FileStamp.validated(at: entry.url)) == stamp
