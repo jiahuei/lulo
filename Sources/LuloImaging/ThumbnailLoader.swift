@@ -25,6 +25,8 @@ public actor ThumbnailLoader {
     public var cachedBytes: Int { cache.cachedBytes }
     let maxConcurrentDecodes: Int
     private var cache: DecodedImageCache<LoadedThumbnail>
+    private var prefetchFolder: URL?
+    private var evicted: [URL: FileStamp] = [:]
     private var generation = 0
     private var active: [FileVersion: Kind] = [:]
     private var nextID: UInt64 = 0
@@ -72,12 +74,28 @@ public actor ThumbnailLoader {
     }
 
     /// Keep only one background request outstanding so scrolling can use the rest of the pool.
-    /// Reenter the actor for each file, even on cache hits, so visible requests can run between them.
-    public nonisolated func prefetch(
+    public func prefetch(
         _ entries: [MediaEntry], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int
     ) async {
+        guard !Task.isCancelled, generation >= self.generation else { return }
+        if prefetchFolder != folderAccess.url {
+            prefetchFolder = folderAccess.url
+            evicted.removeAll()
+        } else if !evicted.isEmpty {
+            // Drop records for files that have since moved or disappeared.
+            let listed = Set(entries.lazy.map(\.url))
+            evicted = evicted.filter { listed.contains($0.key) }
+        }
         for entry in entries {
-            guard !Task.isCancelled else { return }
+            // Even a long run of cache hits must give visible requests time on this actor.
+            await Task.yield()
+            guard !Task.isCancelled, generation >= self.generation, prefetchFolder == folderAccess.url else { return }
+            // A repeat scan of an oversized folder would otherwise evict every remaining hit in turn.
+            if generation == self.generation, let stamp = evicted[entry.url],
+                (try? FileStamp.validated(at: entry.url)) == stamp
+            {
+                continue
+            }
             let access = fileAccess.flatMap { $0.url == entry.url ? $0 : nil } ?? folderAccess
             // An unreadable file should only report an error when its tile or poster is shown.
             _ = try? await load(at: entry.url, access: access, generation: generation, priority: .prefetch)
@@ -91,6 +109,7 @@ public actor ThumbnailLoader {
         defer { withExtendedLifetime(access) {} }
         if generation > self.generation {
             cache.removeAll()
+            evicted.removeAll()
             self.generation = generation
         }
         let kind: Kind = MediaFormat.isMovie(url) ? .movie(priority == .animation ? .animation : .poster) : .photo
@@ -100,7 +119,9 @@ public actor ThumbnailLoader {
             try Task.checkCancellation()
             let stamp = try FileStamp.validated(at: url)
             let file = FileVersion(url: url, stamp: stamp, generation: generation)
-            let cached = self.generation == generation ? cache.cachedValue(for: url, stamp: stamp) : nil
+            let cached =
+                self.generation == generation
+                ? cache.cachedValue(for: url, stamp: stamp, promote: priority != .prefetch) : nil
             if let cached, kind != .movie(.animation) || cached.additionalFrames != nil { return cached }
 
             // A file may have changed while queued. Only use a reservation for the version it covered.
@@ -136,7 +157,10 @@ public actor ThumbnailLoader {
                 }
             }
             if case .success(let loaded) = result, self.generation == generation {
-                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost)
+                evicted[url] = nil
+                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost) { url, stamp in
+                    if url.deletingLastPathComponent().path == prefetchFolder?.path { evicted[url] = stamp }
+                }
             }
             beforeDeliver?()
             deliver(result, for: file, kind: kind)

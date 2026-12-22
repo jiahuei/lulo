@@ -108,6 +108,7 @@ enum RenderPreviews {
         try verifyGallery(fixture: fixture, output: output)
         try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
+        try verifyPreviewFallback(fixture: fixture)
         try verifyTilesBeforeMetadata()
         try verifyScrollAndOpenDuringScan()
         try verifyFailedRetryAfterListing()
@@ -310,6 +311,9 @@ enum RenderPreviews {
         browse.performClick(nil)
         try makeFixture(at: first, rating: 1, orientation: 6, aperture: 7.1)
         viewer.refreshMedia()
+        // Deliver the thumbnail first, before either asynchronous task gets back to the main actor.
+        gallery.showPreview(try ImageLoader.thumbnail(at: first))
+        guard poster.image === original else { throw PreviewError.galleryFailed(line: #line) }
         try waitUntil { poster.image?.size.width == 800 && poster.image?.size.height == 1200 }
         guard poster.image !== original, caption.stringValue.contains("f/7.1") else {
             throw PreviewError.galleryFailed(line: #line)
@@ -330,9 +334,46 @@ enum RenderPreviews {
         try Data().write(to: second)
         gallery.selectAdjacent(1)
         try waitUntil { poster.image == nil && caption.stringValue == "Preview unavailable" }
+        guard poster.accessibilityLabel() == "b.png", caption.isAccessibilityElement(),
+            caption.accessibilityLabel() == "b.png", caption.accessibilityValue() == "Preview unavailable"
+        else { throw PreviewError.galleryFailed(line: #line) }
         gallery.selectAdjacent(-1)
         try waitUntil { poster.image != nil && caption.stringValue.contains("f/7.1") }
+        try Data().write(to: first)
+        viewer.refreshMedia()
+        try waitUntil { poster.image == nil && caption.stringValue == "Preview unavailable" }
+        guard caption.accessibilityLabel() == "a.png" else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified Preview retention during navigation, sorting and filtering, refresh and corrupt-file recovery.")
+    }
+
+    /// Ensures a same-file refresh can fall back to its thumbnail whichever decode finishes first.
+    private static func verifyPreviewFallback(fixture: URL) throws {
+        let gallery = GalleryView()
+        let details = try ImageLoader.details(at: fixture)
+        let full = try ImageLoader.decode(at: fixture)
+        let small = try ImageLoader.thumbnail(at: fixture)
+        let access = FileAccess(url: fixture.deletingLastPathComponent())
+        guard
+            let poster = descendants(gallery).compactMap({ $0 as? NSImageView })
+                .first(where: { !($0 is GalleryThumbnailView) })
+        else { throw PreviewError.galleryFailed(line: #line) }
+        func refresh(_ number: Int) {
+            gallery.update(
+                media: [details.entry], folders: [], selectedURL: fixture, selectedURLs: [fixture],
+                folderAccess: access, fileAccess: nil, generation: 0, refresh: number, preferences: Preferences(),
+                totalCount: 1, readingFolder: false, readingDetails: false, filterSummary: "")
+        }
+        refresh(0)
+        for (index, thumbnailFirst) in [true, false].enumerated() {
+            gallery.showPreview(full, details: details)
+            refresh(index + 1)
+            if thumbnailFirst { gallery.showPreview(small) } else { gallery.fullPreviewFailed() }
+            guard poster.image?.size.width == CGFloat(full.width) else { throw PreviewError.galleryFailed(line: #line) }
+            if thumbnailFirst { gallery.fullPreviewFailed() } else { gallery.showPreview(small) }
+            guard poster.image?.size.width == CGFloat(small.width) else {
+                throw PreviewError.galleryFailed(line: #line)
+            }
+        }
     }
 
     /// Ensures native click states, unobscured layout, larger fit images, and painting without status mutations.
@@ -2783,7 +2824,8 @@ enum RenderPreviews {
         let first = folder.appendingPathComponent("a.png")
         let second = folder.appendingPathComponent("b.png")
         try makeFixture(at: first, rating: 1)
-        let viewer = ViewerController()
+        let loader = ThumbnailLoader()
+        let viewer = ViewerController(thumbnailLoader: loader)
         guard let window = viewer.window, let root = window.contentView,
             let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
@@ -2826,13 +2868,32 @@ enum RenderPreviews {
         viewer.useAuthorizedFolder(FileAccess(url: folder))
         try waitUntil { hasLabel("1 of 2") }
         viewer.toggleGallery()
+        // Hold the actual cached pixels to detect an unnecessary decode of an unchanged sibling.
+        func firstThumbnail() throws -> CGImage {
+            var image: CGImage?
+            let task = Task { image = try await loader.load(at: first, access: FileAccess(url: folder)).image }
+            defer { task.cancel() }
+            try waitUntil { image != nil }
+            guard let image else { throw PreviewError.refreshFailed(line: #line) }
+            return image
+        }
+        let original = try firstThumbnail()
         let third = folder.appendingPathComponent("c.png")
         try makeFixture(at: third, rating: 4)
         try FileManager.default.removeItem(at: second)
         try waitUntil {
             collection.visibleItems().contains { $0.textField?.stringValue == "c.png" && $0.imageView?.image != nil }
         }
-        guard collection.numberOfItems(inSection: 0) == 2 else { throw PreviewError.refreshFailed(line: #line) }
+        guard collection.numberOfItems(inSection: 0) == 2, try firstThumbnail() === original else {
+            throw PreviewError.refreshFailed(line: #line)
+        }
+        // A replacement can change the pixels without changing the tile order.
+        try makeFixture(at: third, rating: 4, orientation: 6)
+        try waitUntil {
+            collection.visibleItems().contains {
+                $0.textField?.stringValue == "c.png" && $0.imageView?.image?.size.height == 320
+            }
+        }
         try FileManager.default.removeItem(at: first)
         try waitUntil { collection.numberOfItems(inSection: 0) == 1 }
         // Adding or removing a child folder refreshes Gallery without a manual refresh.

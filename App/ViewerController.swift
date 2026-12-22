@@ -60,6 +60,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var folderThumbnailTask: Task<Void, Never>? {
         didSet { oldValue?.cancel() }
     }
+    private var prefetchedListing = false
     private var posterTask: Task<Void, Never>?
     private var presentationKey = ""
     private var manualRefresh = false
@@ -674,6 +675,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         guard canRefresh else { return }
         automaticRefreshTask?.cancel()
         manualRefresh = true
+        // Reload thumbnails even for edits that preserved all file attributes.
+        thumbnailGeneration += 1
         refreshContents()
     }
 
@@ -682,7 +685,6 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         refreshRequest += 1
         refreshingFolder = folderAccess != nil
         cacheGeneration += 1
-        thumbnailGeneration += 1
         if !keepingMovie {
             // A single authorized image can become visible again after its embedded rating changes.
             let singleImage = folderAccess == nil && session.entries.first?.format.isMovie == false
@@ -725,6 +727,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func discoverFolder() {
         folderThumbnailTask = nil
+        prefetchedListing = false
         guard let access = folderAccess else { return }
         let generation = session.generation
         let currentRefresh = refreshRequest
@@ -958,13 +961,15 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private func prefetchGalleryThumbnails() {
         // Start once per listing, independent of filters and metadata. During a refresh, Gallery
         // still displays the old list, so wait for the new files before starting the pass.
-        guard folderThumbnailTask == nil, galleryVisible, window?.isVisible == true, let folderAccess,
-            readingDetails || (folderScanned && !refreshingFolder), !session.entries.isEmpty
+        guard !prefetchedListing, folderThumbnailTask == nil, galleryVisible, window?.isVisible == true,
+            let folderAccess,
+            readingDetails || (folderScanned && !refreshingFolder)
         else { return }
         folderThumbnailTask = Task(priority: .utility) {
-            [thumbnailLoader, entries = session.entries, fileAccess, thumbnailGeneration] in
+            [weak self, thumbnailLoader, entries = session.entries, fileAccess, thumbnailGeneration] in
             await thumbnailLoader.prefetch(
                 entries, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration)
+            if !Task.isCancelled { self?.prefetchedListing = true }
         }
     }
 
@@ -1083,7 +1088,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             gallery.update(
                 media: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 selectedURLs: gallerySelection, folderAccess: folderAccess,
-                fileAccess: fileAccess, generation: thumbnailGeneration, preferences: session.preferences,
+                fileAccess: fileAccess, generation: thumbnailGeneration, refresh: cacheGeneration,
+                preferences: session.preferences,
                 totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
                 readingDetails: readingDetails,
                 filterSummary: filterSummary.stringValue)
@@ -1452,6 +1458,7 @@ extension ViewerController {
                     self.gallery.showPreview(loaded.image, details: loaded.details)
                 } catch {
                     guard !Task.isCancelled, let self, self.presentationKey == key else { return }
+                    self.gallery.fullPreviewFailed()
                     previewFailed(self.gallery)
                 }
             }

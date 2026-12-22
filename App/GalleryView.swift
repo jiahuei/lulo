@@ -41,6 +41,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     }
     private var fileAccess: FileAccess?
     private var generation = 0
+    private var lastRefresh = 0
     // Keep this index paired with the current entries. Replace both before AppKit can ask for
     // selectedURL during a reload, and reset the index before clearing the entries.
     private var selectedIndex: Int?
@@ -49,8 +50,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private var presentation = GalleryLayout.rows
     private var targetSize = 200.0
     // While pending, the image view may still hold the previous selection's pixels.
-    private enum PosterState { case pending, folder, thumbnail, full }
+    private enum PosterState { case pending, folder, thumbnail, full, refreshing }
     private var posterState = PosterState.pending
+    private var fallbackThumbnail: CGImage?
     private var animateVideoThumbnails = false
     // Keep the last known shape across reloads, even while a filter hides the movie.
     private var movieAspectRatios: [URL: Double] = [:]
@@ -110,6 +112,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         caption.textColor = Theme.textPrimary
         caption.lineBreakMode = .byTruncatingMiddle
         exposure.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        exposure.setAccessibilityRole(.staticText)
         viewButton.setAccessibilityLabel("View selected file")
         viewButton.target = self
         viewButton.action = #selector(openPoster)
@@ -214,7 +217,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     func update(
         media: [MediaEntry], folders: [URL], selectedURL: URL?, selectedURLs: Set<URL>, folderAccess: FileAccess,
         fileAccess: FileAccess?,
-        generation: Int,
+        generation: Int, refresh: Int,
         preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
         animateVideoThumbnails = preferences.animateVideoThumbnails
@@ -223,7 +226,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         self.fileAccess = fileAccess
         let mode = preferences.galleryLayout
         let size = mode == .rows ? preferences.rowsTargetHeight : preferences.previewTileSize
-        let refreshed = self.generation != generation
+        // Automatic refresh must reload visible cells even when the cache can reuse unchanged files.
+        let refreshed = lastRefresh != refresh
+        lastRefresh = refresh
         let changed = self.entries != entries || refreshed
         let layoutChanged = mode != presentation || size != targetSize
         let reordered = refreshed || (changed && !self.entries.elementsEqual(entries, by: { $0.url == $1.url }))
@@ -307,17 +312,23 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let folderSelected = selected != nil && selected?.media == nil
         if previousSelection != selected?.url || refreshed {
             posterImage.layer?.removeAnimation(forKey: "movieFrame")
+            fallbackThumbnail = nil
             if folderSelected {
+                posterState = .folder
                 posterImage.image = NSImage(named: NSImage.folderName)
-            } else if selected == nil || mode != .preview || posterState == .folder {
-                posterImage.image = nil
+            } else if mode == .preview, previousSelection == selected?.url,
+                posterState == .full || posterState == .refreshing
+            {
+                posterState = .refreshing
+            } else {
+                if selected == nil || mode != .preview || posterState == .folder { posterImage.image = nil }
+                posterState = .pending
             }
-            posterState = folderSelected ? .folder : .pending
-            posterImage.setAccessibilityLabel(folderSelected ? selectedURL?.lastPathComponent : nil)
+            posterImage.setAccessibilityLabel(posterState == .pending ? nil : selectedURL?.lastPathComponent)
             viewButton.title = folderSelected ? "Open" : "View"
             viewButton.setAccessibilityLabel(folderSelected ? "Open folder" : "View file")
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
-            exposure.stringValue = ""
+            setPreviewDetails("")
         }
         posterRating.setRating(selected?.media?.rating)
         let paths: Set<IndexPath>
@@ -339,6 +350,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
         guard posterState != .full || details != nil else { return }
+        // A refresh should never briefly downsample the same picture. Keep the new thumbnail
+        // only as a fallback in case its full-resolution decode fails.
+        if posterState == .refreshing, details == nil {
+            fallbackThumbnail = image
+            return
+        }
+        fallbackThumbnail = nil
         posterState = details == nil ? .thumbnail : .full
         posterImage.image = NSImage(cgImage: image, size: .zero)
         posterImage.setAccessibilityLabel(caption.stringValue)
@@ -347,19 +365,36 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         if let details {
             let fields = details.groups.first(where: { $0.name == "Exposure" })?.fields ?? []
             let captured = details.abbreviatedCaptureTime()
-            exposure.stringValue = [
+            let summary = [
                 captured, fields.first(where: { $0.name == "Exposure" })?.value,
                 fields.first(where: { $0.name == "ISO Speed Rating" }).map { "ISO \($0.value)" },
             ]
             .compactMap { $0 }.joined(separator: ", ")
+            setPreviewDetails(summary)
+        } else {
+            setPreviewDetails("")
         }
+    }
+
+    func fullPreviewFailed() {
+        guard posterState == .refreshing else { return }
+        posterState = .pending
+        if let fallbackThumbnail { showPreview(fallbackThumbnail) }
     }
 
     func previewFailed() {
         guard posterState == .pending else { return }
         posterImage.image = nil
-        exposure.stringValue = "Preview unavailable"
+        posterImage.setAccessibilityLabel(caption.stringValue)
+        // AppKit omits the empty image view from the accessibility tree. Name the visible error too.
+        setPreviewDetails("Preview unavailable", label: caption.stringValue)
         needsLayout = true
+    }
+
+    private func setPreviewDetails(_ text: String, label: String? = nil) {
+        exposure.stringValue = text
+        exposure.setAccessibilityLabel(label)
+        exposure.setAccessibilityElement(!text.isEmpty)
     }
 
     func focusSelection() {
@@ -383,6 +418,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.invalidateLayout()
         posterImage.layer?.removeAnimation(forKey: "movieFrame")
         posterState = .pending
+        fallbackThumbnail = nil
         posterImage.image = nil
         collection.reloadData()
         folderAccess = nil

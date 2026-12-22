@@ -727,6 +727,81 @@ func folderThumbnailsShareVisibleWorkAndSkipErrors() async throws {
     #expect(gate.peakCount == 1)
 }
 
+/// Ensures repeat passes skip evicted versions, while visible requests and changed files still decode.
+@Test
+func folderPrefetchSkipsEvictedVersions() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let entries = (0..<5).map { MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png) }
+    for entry in entries { try fixture(at: entry.url) }
+    let access = FileAccess(url: folder)
+    let gate = DecodeGate()
+    let cost = try LoadedThumbnail(image: ImageLoader.thumbnail(at: entries[0].url)).byteCost
+    let loader = ThumbnailLoader(byteLimit: 3 * cost) { url in
+        gate.enter(url) { _ in false }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    func prefetch(_ generation: Int = 0) async {
+        await loader.prefetch(entries, folderAccess: access, fileAccess: nil, generation: generation)
+    }
+    await prefetch()
+    await prefetch()
+    #expect(gate.decodedURLs == entries.map(\.url))
+    #expect(await loader.cachedBytes == 3 * cost)
+
+    let first = try await loader.load(at: entries[0].url, access: access)
+    await prefetch()
+    #expect(gate.decodedURLs == entries.map(\.url) + [entries[0].url])
+    let reused = try await loader.load(at: entries[0].url, access: access)
+    #expect(first.image === reused.image)
+
+    let changed = entries[1].url
+    try fixture(at: changed, orientation: 6)
+    try FileManager.default.setAttributes(
+        [.modificationDate: Date(timeIntervalSince1970: 100)], ofItemAtPath: changed.path)
+    await prefetch()
+    #expect(gate.decodedURLs == entries.map(\.url) + [entries[0].url, changed])
+    let updated = try await loader.load(at: changed, access: access)
+    #expect(updated.image.width == 8 && updated.image.height == 12)
+    #expect(gate.decodedURLs.count == 7)
+
+    // An explicit refresh must reconsider even the unchanged evicted files.
+    await prefetch(1)
+    #expect(gate.decodedURLs.count == 12)
+    #expect(Array(gate.decodedURLs.suffix(5)) == entries.map(\.url))
+}
+
+/// Ensures background hits leave visible recency intact and folder changes reset the eviction history.
+@Test
+func folderPrefetchPreservesRecencyAndResetsOnFolderChange() async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let access = FileAccess(url: folder)
+    let entries = ["a", "b", "c"].map { MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png) }
+    for entry in entries { try fixture(at: entry.url) }
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(countLimit: 2) { url in
+        gate.enter(url) { _ in false }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
+    func prefetch(_ files: [MediaEntry]) async {
+        await loader.prefetch(files, folderAccess: access, fileAccess: nil, generation: 0)
+    }
+    await prefetch(Array(entries.prefix(2)))
+    let visible = try await loader.load(at: entries[0].url, access: access)
+    await prefetch(entries)
+    let retained = try await loader.load(at: entries[0].url, access: access)
+    #expect(retained.image === visible.image)
+    await prefetch(entries)
+    #expect(gate.decodedURLs == entries.map(\.url))
+
+    let other = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: other) }
+    await loader.prefetch([], folderAccess: FileAccess(url: other), fileAccess: nil, generation: 0)
+    await prefetch(entries)
+    #expect(gate.decodedURLs == entries.map(\.url) + [entries[1].url])
+}
+
 /// Ensures leaving Gallery stops a folder pass without queuing the remaining files.
 @Test
 func cancellingFolderThumbnailsStopsAfterActiveDecode() async throws {

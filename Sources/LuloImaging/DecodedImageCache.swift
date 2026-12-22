@@ -5,7 +5,10 @@ struct DecodedImageCache<Value: Sendable> {
     let byteLimit: Int
     let countLimit: Int
     private(set) var cachedBytes = 0
-    private var entries: [Entry] = []
+    // Link by URL so lookup, promotion and removal need no array scans or shifts.
+    private var entries: [URL: Entry] = [:]
+    private var oldest: URL?
+    private var newest: URL?
 
     init(byteLimit: Int, countLimit: Int = .max) {
         self.byteLimit = max(0, byteLimit)
@@ -14,36 +17,65 @@ struct DecodedImageCache<Value: Sendable> {
 
     mutating func removeAll() {
         entries.removeAll()
+        oldest = nil
+        newest = nil
         cachedBytes = 0
     }
 
-    mutating func cachedValue(for url: URL, stamp: FileStamp) -> Value? {
-        guard let index = entries.firstIndex(where: { $0.url == url }) else { return nil }
-        let previous = entries.remove(at: index)
-        if previous.stamp == stamp {
-            entries.append(previous)
-            return previous.value
+    mutating func cachedValue(for url: URL, stamp: FileStamp, promote: Bool = true) -> Value? {
+        guard let entry = entries[url] else { return nil }
+        guard entry.stamp == stamp else {
+            remove(url, entry)
+            return nil
         }
-        cachedBytes -= previous.cost
-        return nil
+        if promote, entry.newer != nil {
+            unlink(entry)
+            append(url, entry)
+        }
+        return entry.value
     }
 
-    mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
+    mutating func store(
+        _ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int,
+        onEvict: (URL, FileStamp) -> Void = { _, _ in }
+    ) {
         // A caller with a smaller budget may be able to retain only the poster.
         guard countLimit > 0, cost <= byteLimit else { return }
-        if let index = entries.firstIndex(where: { $0.url == url }) {
+        if let previous = entries[url] {
             // Avoid letting a slower decode of an older file version evict a newer cached version.
-            if entries[index].stamp != stamp, (try? FileStamp(url: url)) != stamp {
+            if previous.stamp != stamp, (try? FileStamp(url: url)) != stamp {
                 return
             }
-            cachedBytes -= entries.remove(at: index).cost
+            remove(url, previous)
         }
         // NSCache's cost limit is advisory; eviction here enforces both budgets exactly.
-        while !entries.isEmpty && (cachedBytes + cost > byteLimit || entries.count >= countLimit) {
-            cachedBytes -= entries.removeFirst().cost
+        while cachedBytes > byteLimit - cost || entries.count >= countLimit {
+            guard let oldest, let entry = entries[oldest] else { preconditionFailure("Missing LRU entry") }
+            remove(oldest, entry)
+            onEvict(oldest, entry.stamp)
         }
-        entries.append(Entry(url: url, stamp: stamp, value: value, cost: cost))
+        append(url, Entry(stamp: stamp, value: value, cost: cost))
         cachedBytes += cost
+    }
+
+    private mutating func remove(_ url: URL, _ entry: Entry) {
+        unlink(entry)
+        entries[url] = nil
+        cachedBytes -= entry.cost
+    }
+
+    private mutating func unlink(_ entry: Entry) {
+        if let older = entry.older { entries[older]?.newer = entry.newer } else { oldest = entry.newer }
+        if let newer = entry.newer { entries[newer]?.older = entry.older } else { newest = entry.older }
+    }
+
+    private mutating func append(_ url: URL, _ entry: Entry) {
+        var entry = entry
+        entry.older = newest
+        entry.newer = nil
+        if let newest { entries[newest]?.newer = url } else { oldest = url }
+        entries[url] = entry
+        newest = url
     }
 
     mutating func load(at url: URL, decode: () throws -> Value, byteCost: (Value) -> Int) throws -> Value {
@@ -55,10 +87,11 @@ struct DecodedImageCache<Value: Sendable> {
     }
 
     private struct Entry {
-        let url: URL
         let stamp: FileStamp
         let value: Value
         let cost: Int
+        var older: URL?
+        var newer: URL?
     }
 }
 
