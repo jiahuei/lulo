@@ -665,7 +665,7 @@ func thumbnailsPrecedeAnimation() async throws {
     try #require(await next.next() == .started(movie))
     let background = Task {
         await loader.prefetch(
-            [MediaEntry(url: offscreen, format: .mov)], folderAccess: access, fileAccess: nil, generation: 0)
+            [offscreen], folderAccess: access, fileAccess: nil, generation: 0)
     }
     try #require(await next.next() == .queued)
     let animation = Task { try await loader.load(at: movie, access: access, animateMovie: true) }
@@ -713,7 +713,7 @@ func folderThumbnailsShareVisibleWorkAndSkipErrors() async throws {
         })
     let background = Task {
         await loader.prefetch(
-            urls.map { MediaEntry(url: $0, format: .png) }, folderAccess: access, fileAccess: nil, generation: 1)
+            urls, folderAccess: access, fileAccess: nil, generation: 1)
     }
     var starts = gate.starts.makeAsyncIterator()
     try #require(await starts.next() == urls[0])
@@ -727,100 +727,166 @@ func folderThumbnailsShareVisibleWorkAndSkipErrors() async throws {
     #expect(gate.peakCount == 1)
 }
 
-/// Ensures a new order affects only pending files, even when a failed thumbnail could not be cached.
+/// Ensures a delayed sort cannot add files, restore a removed file, or retry a failed thumbnail.
 @Test
 func folderThumbnailsReorderRemainingFiles() async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let files = ["broken", "a", "b", "c"].map {
-        MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png)
-    }
-    try Data().write(to: files[0].url)
-    for file in files.dropFirst() { try fixture(at: file.url) }
+    let files = ["broken", "a", "b", "c", "new"].map { folder.appendingPathComponent("\($0).png") }
+    try Data().write(to: files[0])
+    for file in files.dropFirst() { try fixture(at: file) }
     let gate = DecodeGate()
+    defer { gate.release() }
     let loader = ThumbnailLoader { url in
-        gate.enter(url) { _ in false }
+        gate.enter(url) { $0 == 1 }
         return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
     }
-    await loader.prefetch(files, folderAccess: FileAccess(url: folder), fileAccess: nil, generation: 0) {
-        gate.decodedURLs.count == 1 ? Array(files.reversed()) : nil
+    let task = Task {
+        await loader.prefetch(
+            Array(files.prefix(4)), folderAccess: FileAccess(url: folder), fileAccess: nil, generation: 0)
     }
-    #expect(gate.decodedURLs == [files[0].url, files[3].url, files[2].url, files[1].url])
+    var starts = gate.starts.makeAsyncIterator()
+    try #require(await starts.next() == files[0])
+    await loader.reorderPrefetch([files[4], files[3], files[1], files[0]], version: 2)
+    await loader.reorderPrefetch(files, version: 1)
+    gate.release()
+    await task.value
+    #expect(gate.decodedURLs == [files[0], files[3], files[1]])
 }
 
-/// Ensures repeat passes skip evicted versions, while visible requests and changed files still decode.
-@Test
-func folderPrefetchSkipsEvictedVersions() async throws {
-    let folder = try temporaryTestFolder()
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let entries = (0..<5).map { MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png) }
-    for entry in entries { try fixture(at: entry.url) }
-    let access = FileAccess(url: folder)
-    let gate = DecodeGate()
-    let cost = try LoadedThumbnail(image: ImageLoader.thumbnail(at: entries[0].url)).byteCost
-    let loader = ThumbnailLoader(byteLimit: 3 * cost) { url in
-        gate.enter(url) { _ in false }
-        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
-    }
-    func prefetch(_ generation: Int = 0) async {
-        await loader.prefetch(entries, folderAccess: access, fileAccess: nil, generation: generation)
-    }
-    await prefetch()
-    await prefetch()
-    #expect(gate.decodedURLs == entries.map(\.url))
-    #expect(await loader.cachedBytes == 3 * cost)
-
-    let first = try await loader.load(at: entries[0].url, access: access)
-    await prefetch()
-    #expect(gate.decodedURLs == entries.map(\.url) + [entries[0].url])
-    let reused = try await loader.load(at: entries[0].url, access: access)
-    #expect(first.image === reused.image)
-
-    let changed = entries[1].url
-    try fixture(at: changed, orientation: 6)
-    try FileManager.default.setAttributes(
-        [.modificationDate: Date(timeIntervalSince1970: 100)], ofItemAtPath: changed.path)
-    await prefetch()
-    #expect(gate.decodedURLs == entries.map(\.url) + [entries[0].url, changed])
-    let updated = try await loader.load(at: changed, access: access)
-    #expect(updated.image.width == 8 && updated.image.height == 12)
-    #expect(gate.decodedURLs.count == 7)
-
-    // An explicit refresh must reconsider even the unchanged evicted files.
-    await prefetch(1)
-    #expect(gate.decodedURLs.count == 12)
-    #expect(Array(gate.decodedURLs.suffix(5)) == entries.map(\.url))
-}
-
-/// Ensures background hits leave visible recency intact and folder changes reset the eviction history.
-@Test
-func folderPrefetchPreservesRecencyAndResetsOnFolderChange() async throws {
+/// Ensures a filtered folder keeps the matching photos at both limits, even on repeat passes.
+@Test(arguments: [true, false])
+func folderPrefetchProtectsMatchingThumbnails(limitBytes: Bool) async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let access = FileAccess(url: folder)
-    let entries = ["a", "b", "c"].map { MediaEntry(url: folder.appendingPathComponent("\($0).png"), format: .png) }
-    for entry in entries { try fixture(at: entry.url) }
+    let urls = (0..<8).map { folder.appendingPathComponent("\($0).png") }
+    for url in urls { try fixture(at: url) }
+    var session = ViewingSession()
+    session.replaceEntries(
+        urls.enumerated().map { index, url in
+            MediaEntry(url: url, format: .png, rating: index.isMultiple(of: 3) ? 5 : 1)
+        })
+    session.filter = MediaFilter(ratings: [5])
+    let order = session.entriesInDisplayOrder.map(\.url)
     let gate = DecodeGate()
-    let loader = ThumbnailLoader(countLimit: 2) { url in
+    let cost = try LoadedThumbnail(image: ImageLoader.thumbnail(at: order[0])).byteCost
+    let loader = ThumbnailLoader(byteLimit: limitBytes ? 4 * cost : .max, countLimit: limitBytes ? .max : 4) { url in
         gate.enter(url) { _ in false }
         return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
     }
-    func prefetch(_ files: [MediaEntry]) async {
-        await loader.prefetch(files, folderAccess: access, fileAccess: nil, generation: 0)
+    let first = try await loader.load(at: order[0], access: access)
+    for _ in 0..<3 {
+        await loader.prefetch(order, folderAccess: access, fileAccess: nil, generation: 0)
     }
-    await prefetch(Array(entries.prefix(2)))
-    let visible = try await loader.load(at: entries[0].url, access: access)
-    await prefetch(entries)
-    let retained = try await loader.load(at: entries[0].url, access: access)
-    #expect(retained.image === visible.image)
-    await prefetch(entries)
-    #expect(gate.decodedURLs == entries.map(\.url))
+    #expect(gate.decodedURLs == Array(order.prefix(4)))
+    #expect(await loader.cachedBytes == 4 * cost)
+    for url in order.prefix(4) { _ = try await loader.load(at: url, access: access) }
+    #expect(gate.decodedURLs.count == 4)
 
+    // A visible request can evict the least recently used image, and manual refresh starts fresh.
+    _ = try await loader.load(at: order[7], access: access)
+    let reloaded = try await loader.load(at: order[0], access: access)
+    #expect(first.image !== reloaded.image)
+    await loader.prefetch(order, folderAccess: access, fileAccess: nil, generation: 1)
+    #expect(gate.decodedURLs.count == 10)
+    #expect(Array(gate.decodedURLs.suffix(4)) == Array(order.prefix(4)))
+}
+
+/// Ensures prefetch can displace another folder's entries and that background hits do not promote them.
+@Test
+func folderPrefetchReclaimsPreviousFolder() async throws {
+    let folder = try temporaryTestFolder()
     let other = try temporaryTestFolder()
-    defer { try? FileManager.default.removeItem(at: other) }
-    await loader.prefetch([], folderAccess: FileAccess(url: other), fileAccess: nil, generation: 0)
-    await prefetch(entries)
-    #expect(gate.decodedURLs == entries.map(\.url) + [entries[1].url])
+    defer {
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.removeItem(at: other)
+    }
+    let access = FileAccess(url: folder)
+    let previous = FileAccess(url: other)
+    let old = other.appendingPathComponent("old.png")
+    let urls = ["a", "b", "c"].map { folder.appendingPathComponent("\($0).png") }
+    for url in urls + [old] { try fixture(at: url) }
+    let loader = ThumbnailLoader(countLimit: 2)
+    _ = try await loader.load(at: old, access: previous)
+    await loader.prefetch(urls, folderAccess: access, fileAccess: nil, generation: 0)
+    let visible = try await loader.load(at: urls[0], access: access)
+    await loader.prefetch(urls, folderAccess: access, fileAccess: nil, generation: 0)
+    _ = try await loader.load(at: urls[2], access: access)
+    let retained = try await loader.load(at: urls[0], access: access)
+    #expect(retained.image === visible.image)
+}
+
+/// Ensures the exact size check rejects an insertion before it removes even the first of multiple victims.
+@Test
+func folderPrefetchChecksAllVictims() async throws {
+    let folder = try temporaryTestFolder()
+    let other = try temporaryTestFolder()
+    defer {
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.removeItem(at: other)
+    }
+    let old = other.appendingPathComponent("old.png")
+    let current = folder.appendingPathComponent("current.png")
+    let large = folder.appendingPathComponent("large.png")
+    let later = folder.appendingPathComponent("later.png")
+    for url in [old, current, large, later] { try fixture(at: url) }
+    let access = FileAccess(url: folder)
+    let previous = FileAccess(url: other)
+    let gate = DecodeGate()
+    let cost = try LoadedThumbnail(image: ImageLoader.thumbnail(at: old)).byteCost
+    let loader = ThumbnailLoader(byteLimit: 2 * cost + 1) { url in
+        gate.enter(url) { _ in false }
+        let image = try ImageLoader.thumbnail(at: url)
+        return LoadedThumbnail(image: image, additionalFrames: url == large ? [image] : nil)
+    }
+    let first = try await loader.load(at: old, access: previous)
+    let second = try await loader.load(at: current, access: access)
+    await loader.prefetch([current, large, later], folderAccess: access, fileAccess: nil, generation: 0)
+    #expect(await loader.cachedBytes == 2 * cost)
+    let oldAgain = try await loader.load(at: old, access: previous)
+    let currentAgain = try await loader.load(at: current, access: access)
+    #expect(first.image === oldAgain.image && second.image === currentAgain.image)
+    #expect(gate.decodedURLs == [old, current, large])
+}
+
+/// Ensures a visible tile joining a decode can still replace a thumbnail if the cache filled meanwhile.
+@Test(arguments: [true, false])
+func folderPrefetchRechecksCapacityAfterDecode(visible: Bool) async throws {
+    let folder = try temporaryTestFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let access = FileAccess(url: folder)
+    let first = folder.appendingPathComponent("first.png")
+    let second = folder.appendingPathComponent("second.png")
+    for url in [first, second] { try fixture(at: url) }
+    let gate = DecodeGate()
+    defer { gate.release() }
+    let joined = AsyncStream<Void>.makeStream()
+    let loader = ThumbnailLoader(
+        countLimit: 1, maxConcurrentDecodes: 2, onWait: { joined.continuation.finish() },
+        decode: { url in
+            gate.enter(url) { $0 == 1 }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        })
+    let pass = Task { await loader.prefetch([first], folderAccess: access, fileAccess: nil, generation: 0) }
+    var starts = gate.starts.makeAsyncIterator()
+    try #require(await starts.next() == first)
+    let displayed = try await loader.load(at: second, access: access)
+    if visible {
+        async let tile = loader.load(at: first, access: access)
+        for await _ in joined.stream {}
+        gate.release()
+        let loaded = try await tile
+        let retained = try await loader.load(at: first, access: access)
+        #expect(loaded.image === retained.image)
+    } else {
+        gate.release()
+        await pass.value
+        let retained = try await loader.load(at: second, access: access)
+        #expect(displayed.image === retained.image)
+    }
+    await pass.value
+    #expect(gate.decodedURLs == [first, second])
 }
 
 /// Ensures leaving Gallery stops a folder pass without queuing the remaining files.
@@ -828,8 +894,8 @@ func folderPrefetchPreservesRecencyAndResetsOnFolderChange() async throws {
 func cancellingFolderThumbnailsStopsAfterActiveDecode() async throws {
     let folder = try temporaryTestFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let entries = ["first.png", "last.png"].map { MediaEntry(url: folder.appendingPathComponent($0), format: .png) }
-    for entry in entries { try fixture(at: entry.url) }
+    let entries = ["first.png", "last.png"].map { folder.appendingPathComponent($0) }
+    for entry in entries { try fixture(at: entry) }
     let gate = DecodeGate()
     let loader = ThumbnailLoader { url in
         gate.enter(url) { $0 == 1 }
@@ -839,11 +905,11 @@ func cancellingFolderThumbnailsStopsAfterActiveDecode() async throws {
         await loader.prefetch(entries, folderAccess: FileAccess(url: folder), fileAccess: nil, generation: 0)
     }
     var starts = gate.starts.makeAsyncIterator()
-    #expect(await starts.next() == entries[0].url)
+    #expect(await starts.next() == entries[0])
     task.cancel()
     gate.release()
     await task.value
-    #expect(gate.decodedURLs == [entries[0].url])
+    #expect(gate.decodedURLs == [entries[0]])
 }
 
 /// Ensures a poster queued behind an animation shares its result even with caching disabled.

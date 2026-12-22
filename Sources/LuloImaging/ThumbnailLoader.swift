@@ -25,8 +25,8 @@ public actor ThumbnailLoader {
     public var cachedBytes: Int { cache.cachedBytes }
     let maxConcurrentDecodes: Int
     private var cache: DecodedImageCache<LoadedThumbnail>
-    private var prefetchFolder: URL?
-    private var evicted: [URL: FileStamp] = [:]
+    private var nextOrder: (version: Int, urls: [URL])?
+    private enum PrefetchLimit: Error { case reached }
     private var generation = 0
     private var active: [FileVersion: Kind] = [:]
     private var nextID: UInt64 = 0
@@ -73,54 +73,54 @@ public actor ThumbnailLoader {
             at: url, access: access, generation: generation, priority: animateMovie ? .animation : .visible)
     }
 
-    /// Keep only one background request outstanding so scrolling can use the rest of the pool.
-    /// When the order changes, supply the whole listing in its new order, including filtered files.
+    /// Sorting can finish out of order. Only the latest update is needed between requests.
+    public func reorderPrefetch(_ urls: [URL], version: Int) {
+        guard !Task.isCancelled, version > (nextOrder?.version ?? -1) else { return }
+        nextOrder = (version, urls)
+    }
+
+    /// Supply the full listing, including filtered files. Reordering may remove or rearrange pending
+    /// files only. Adding files requires a fresh listing and a new pass.
     public func prefetch(
-        _ entries: [MediaEntry], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int,
-        updatedOrder: @Sendable () async -> [MediaEntry]? = { nil }
+        _ urls: [URL], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int, version: Int = 0
     ) async {
-        guard !Task.isCancelled, generation >= self.generation else { return }
-        if prefetchFolder != folderAccess.url {
-            prefetchFolder = folderAccess.url
-            evicted.removeAll()
-        } else if !evicted.isEmpty {
-            // Drop records for files that have since moved or disappeared.
-            let listed = Set(entries.lazy.map(\.url))
-            evicted = evicted.filter { listed.contains($0.key) }
-        }
-        var pending = entries[...]
+        var pending = urls[...]
+        var appliedVersion = version
         while !pending.isEmpty {
             // Let visible requests run between consecutive cache hits.
             await Task.yield()
-            // Reorder only the unvisited suffix. Restarting the pass would retry failed thumbnails
-            // and revalidate every cached or evicted file that we already checked.
-            let replacement = await updatedOrder()
-            guard !Task.isCancelled, generation >= self.generation, prefetchFolder == folderAccess.url else { return }
-            if let replacement {
-                let remaining = Set(pending.lazy.map(\.url))
-                pending = replacement.filter { remaining.contains($0.url) }[...]
+            guard !Task.isCancelled, generation >= self.generation else { return }
+            if let order = nextOrder {
+                nextOrder = nil
+                if order.version > appliedVersion {
+                    appliedVersion = order.version
+                    let remaining = Set(pending)
+                    pending = order.urls.filter { remaining.contains($0) }[...]
+                }
             }
-            guard let entry = pending.popFirst() else { return }
-            // A repeat scan of an oversized folder would otherwise evict every remaining hit in turn.
-            if generation == self.generation, let stamp = evicted[entry.url],
-                (try? FileStamp.validated(at: entry.url)) == stamp
-            {
+            guard let url = pending.popFirst(),
+                let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
+            else { return }
+            do {
+                _ = try await load(
+                    at: url, access: access, generation: generation, priority: .prefetch,
+                    protecting: folderAccess.url)
+            } catch is PrefetchLimit {
+                return
+            } catch {
+                // Unreadable files report errors only when displayed.
                 continue
             }
-            let access = fileAccess.flatMap { $0.url == entry.url ? $0 : nil } ?? folderAccess
-            // An unreadable file should only report an error when its tile or poster is shown.
-            _ = try? await load(at: entry.url, access: access, generation: generation, priority: .prefetch)
         }
     }
 
     private func load(
-        at url: URL, access: FileAccess, generation: Int, priority: Priority
+        at url: URL, access: FileAccess, generation: Int, priority: Priority, protecting folder: URL? = nil
     ) async throws -> LoadedThumbnail {
         try Task.checkCancellation()
         defer { withExtendedLifetime(access) {} }
         if generation > self.generation {
             cache.removeAll()
-            evicted.removeAll()
             self.generation = generation
         }
         let kind: Kind = MediaFormat.isMovie(url) ? .movie(priority == .animation ? .animation : .poster) : .photo
@@ -134,6 +134,9 @@ public actor ThumbnailLoader {
                 self.generation == generation
                 ? cache.cachedValue(for: url, stamp: stamp, promote: priority != .prefetch) : nil
             if let cached, kind != .movie(.animation) || cached.additionalFrames != nil { return cached }
+
+            // Even a one-byte insertion can require eviction at the count or byte limit.
+            if let folder, !cache.canInsert(byteCost: 1, protecting: folder) { throw PrefetchLimit.reached }
 
             // A file may have changed while queued. Only use a reservation for the version it covered.
             if let reserved = slot, reserved != file {
@@ -168,10 +171,15 @@ public actor ThumbnailLoader {
                 }
             }
             if case .success(let loaded) = result, self.generation == generation {
-                evicted[url] = nil
-                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost) { url, stamp in
-                    if url.deletingLastPathComponent().path == prefetchFolder?.path { evicted[url] = stamp }
+                // The actual size and available room are known only now. A tile that joined
+                // the decode while scrolling is a visible request and may use ordinary LRU eviction.
+                if let folder, !waiters.contains(where: { $0.file == file && $0.priority == .visible }) {
+                    try Task.checkCancellation()
+                    guard cache.canInsert(byteCost: loaded.byteCost, protecting: folder) else {
+                        throw PrefetchLimit.reached
+                    }
                 }
+                cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost)
             }
             beforeDeliver?()
             deliver(result, for: file, kind: kind)

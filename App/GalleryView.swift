@@ -40,8 +40,9 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         }
     }
     private var fileAccess: FileAccess?
-    private var generation = 0
-    private var lastRefresh = 0
+    private var thumbnailGeneration = 0
+    private var lastReloadToken = 0
+    private var reloadingImages: [URL: NSImage] = [:]
     // Keep this index paired with the current entries. Replace both before AppKit can ask for
     // selectedURL during a reload, and reset the index before clearing the entries.
     private var selectedIndex: Int?
@@ -53,6 +54,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     private enum PosterState { case pending, folder, thumbnail, full, refreshing }
     private var posterState = PosterState.pending
     private var fallbackThumbnail: CGImage?
+    private var remainingPreviewAttempts = 0
     private var animateVideoThumbnails = false
     // Keep the last known shape across reloads, even while a filter hides the movie.
     private var movieAspectRatios: [URL: Double] = [:]
@@ -217,7 +219,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
     func update(
         media: [MediaEntry], folders: [URL], selectedURL: URL?, selectedURLs: Set<URL>, folderAccess: FileAccess,
         fileAccess: FileAccess?,
-        generation: Int, refresh: Int,
+        thumbnailGeneration: Int, reloadToken: Int,
         preferences: Preferences, totalCount: Int, readingFolder: Bool, readingDetails: Bool, filterSummary: String
     ) {
         animateVideoThumbnails = preferences.animateVideoThumbnails
@@ -227,8 +229,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         let mode = preferences.galleryLayout
         let size = mode == .rows ? preferences.rowsTargetHeight : preferences.previewTileSize
         // Automatic refresh must reload visible cells even when the cache can reuse unchanged files.
-        let refreshed = lastRefresh != refresh
-        lastRefresh = refresh
+        let refreshed = lastReloadToken != reloadToken
+        lastReloadToken = reloadToken
         let changed = self.entries != entries || refreshed
         let layoutChanged = mode != presentation || size != targetSize
         let reordered = refreshed || (changed && !self.entries.elementsEqual(entries, by: { $0.url == $1.url }))
@@ -248,7 +250,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collectionLayout.targetSize = size
         collectionLayout.folderCount = folders.count
         if changed || layoutChanged {
-            self.generation = generation
+            self.thumbnailGeneration = thumbnailGeneration
             if changed {
                 collectionLayout.aspectRatios = entries.map { entry in
                     guard let size = entry.media?.pixelSize, size.height > 0 else {
@@ -258,6 +260,11 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
                 }
             }
             if reordered {
+                // A refresh can rebuild the collection twice, first to revalidate the visible tiles
+                // and then to show the new listing. Carry pixels across each reload by URL, never by index.
+                for case let item as GalleryItem in collection.visibleItems() {
+                    if let url = item.url, let image = item.imageView?.image { reloadingImages[url] = image }
+                }
                 cancelVisibleThumbnails()
                 collection.reloadData()
             } else {
@@ -328,7 +335,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             viewButton.title = folderSelected ? "Open" : "View"
             viewButton.setAccessibilityLabel(folderSelected ? "Open folder" : "View file")
             caption.stringValue = selectedURL?.lastPathComponent ?? ""
-            setPreviewDetails("")
+            if posterState != .refreshing { setPreviewDetails("") }
         }
         posterRating.setRating(selected?.media?.rating)
         let paths: Set<IndexPath>
@@ -345,7 +352,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         needsLayout = true
         layoutSubtreeIfNeeded()
         if (changed || layoutChanged || selectionChanged) && !keepsScrollPosition { scrollSelectionIntoView() }
+        reloadingImages.removeAll()
         updateMovieAnimations()
+    }
+
+    func beginPreview(loadFullSize: Bool) {
+        remainingPreviewAttempts = loadFullSize ? 2 : 1
+        fallbackThumbnail = nil
     }
 
     func showPreview(_ image: CGImage, details: ImageDetails? = nil) {
@@ -376,14 +389,18 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         }
     }
 
-    func fullPreviewFailed() {
-        guard posterState == .refreshing else { return }
-        posterState = .pending
-        if let fallbackThumbnail { showPreview(fallbackThumbnail) }
-    }
-
-    func previewFailed() {
-        guard posterState == .pending else { return }
+    func previewFailed(fullSize: Bool) {
+        guard posterState == .pending || posterState == .refreshing else { return }
+        if fullSize, posterState == .refreshing {
+            posterState = .pending
+            if let fallbackThumbnail {
+                showPreview(fallbackThumbnail)
+                return
+            }
+        }
+        // A photo can still arrive at the other size. Keep the old picture and details until then.
+        remainingPreviewAttempts -= 1
+        guard remainingPreviewAttempts == 0 else { return }
         posterImage.image = nil
         posterImage.setAccessibilityLabel(caption.stringValue)
         // AppKit omits the empty image view from the accessibility tree. Name the visible error too.
@@ -450,13 +467,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             movieAnimations.removeValue(forKey: url)?.cancel()
         }
         for url in wanted where movieAnimations[url] == nil {
-            guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { continue }
-            movieAnimations[url] = Task { [weak self, loader, generation] in
+            guard let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess) else { continue }
+            movieAnimations[url] = Task { [weak self, loader, thumbnailGeneration] in
                 do {
                     // Give stills priority while scrolling and stagger neighboring movies.
                     try await Task.sleep(for: .milliseconds(Int.random(in: 200...1000)))
                     let thumbnail = try await loader.load(
-                        at: url, access: access, generation: generation, animateMovie: true)
+                        at: url, access: access, generation: thumbnailGeneration, animateMovie: true)
                     let frames = thumbnail.frames.map { NSImage(cgImage: $0, size: .zero) }
                     guard frames.count > 1 else { return }
                     var index = 0
@@ -533,7 +550,8 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         -> NSCollectionViewItem
     {
         let item = collectionView.makeItem(withIdentifier: .init("Thumbnail"), for: indexPath)
-        (item as? GalleryItem)?.configure(entry: entries[indexPath.item], presentation: presentation)
+        let entry = entries[indexPath.item]
+        (item as? GalleryItem)?.configure(entry: entry, presentation: presentation, image: reloadingImages[entry.url])
         return item
     }
 
@@ -542,11 +560,11 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         forRepresentedObjectAt indexPath: IndexPath
     ) {
         guard let url = entries[indexPath.item].media?.url else { return }
-        guard let access = fileAccess?.url == url ? fileAccess : folderAccess else { return }
+        guard let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess) else { return }
         guard let item = item as? GalleryItem else { return }
         item.presentation = presentation
         item.showRating(of: entries[indexPath.item])
-        item.loadThumbnail(loader: loader, access: access, generation: generation) {
+        item.loadThumbnail(loader: loader, access: access, generation: thumbnailGeneration) {
             [weak self] tile in
             guard let self, let size = tile.image?.size, self.entries.indices.contains(indexPath.item),
                 self.entries[indexPath.item].url == url
@@ -746,9 +764,10 @@ private final class GalleryItem: NSCollectionViewItem {
         imageView = preview
         textField = filename
     }
-    func configure(entry: GalleryEntry, presentation: GalleryLayout) {
+    func configure(entry: GalleryEntry, presentation: GalleryLayout, image: NSImage?) {
         _ = view
         cancelThumbnail()
+        preview.image = image
         url = entry.url
         self.presentation = presentation
         preview.format = entry.media?.format
@@ -767,7 +786,7 @@ private final class GalleryItem: NSCollectionViewItem {
     func loadThumbnail(
         loader: ThumbnailLoader, access: FileAccess, generation: Int, movieReady: @escaping (NSImageView) -> Void
     ) {
-        cancelThumbnail()
+        task?.cancel()
         guard let url else { return }
         task = Task { [weak self] in
             do {
@@ -780,6 +799,7 @@ private final class GalleryItem: NSCollectionViewItem {
                 }
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled, let self, self.url == url else { return }
+                self.preview.image = nil
                 self.preview.failed = true
                 self.view.toolTip = "\(url.lastPathComponent): \(error.localizedDescription)"
             }

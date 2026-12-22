@@ -154,7 +154,7 @@ public struct ViewingSession: Sendable {
     public private(set) var visibleEntries: [MediaEntry] = []
 
     /// Match the grid first, then apply the same sort and direction to files hidden by filters.
-    public var thumbnailOrder: [MediaEntry] {
+    public var entriesInDisplayOrder: [MediaEntry] {
         guard visibleEntries.count != entries.count else { return visibleEntries }
         return visibleEntries + sorted(entries.filter { !matchesFilter($0) })
     }

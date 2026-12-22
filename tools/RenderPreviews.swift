@@ -6,6 +6,7 @@ import LuloCore
 import UniformTypeIdentifiers
 import os
 
+// render-previews.sh links the testable Debug modules so checks can instrument the real decoders.
 @testable import LuloImaging
 
 /// Renders the actual viewer with synthetic data and checks that controls and metadata fit its window.
@@ -313,11 +314,16 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         oneStar.performClick(nil)
         browse.performClick(nil)
+        try waitUntil { galleryTiles(collection).count == 2 && galleryTiles(collection).allSatisfy { $0.image != nil } }
+        let originalTiles = galleryTiles(collection).compactMap(\.image)
         try makeFixture(at: first, rating: 1, orientation: 6, aperture: 7.1)
         viewer.refreshMedia()
         // Deliver the thumbnail first, before either asynchronous task gets back to the main actor.
         gallery.showPreview(try ImageLoader.thumbnail(at: first))
-        guard poster.image === original else { throw PreviewError.galleryFailed(line: #line) }
+        let refreshedTiles = galleryTiles(collection)
+        guard poster.image === original, caption.stringValue == originalCaption, refreshedTiles.count == 2,
+            zip(refreshedTiles, originalTiles).allSatisfy({ $0.image === $1 })
+        else { throw PreviewError.galleryFailed(line: #line) }
         try waitUntil { poster.image?.size.width == 800 && poster.image?.size.height == 1200 }
         guard poster.image !== original, caption.stringValue.contains("f/7.1") else {
             throw PreviewError.galleryFailed(line: #line)
@@ -345,7 +351,10 @@ enum RenderPreviews {
         try waitUntil { poster.image != nil && caption.stringValue.contains("f/7.1") }
         try Data().write(to: first)
         viewer.refreshMedia()
-        try waitUntil { poster.image == nil && caption.stringValue == "Preview unavailable" }
+        try waitUntil {
+            poster.image == nil && caption.stringValue == "Preview unavailable"
+                && galleryTiles(collection).contains { $0.filename == "a.png" && $0.image == nil && $0.failed }
+        }
         guard caption.accessibilityLabel() == "a.png" else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified Preview retention during navigation, sorting and filtering, refresh and corrupt-file recovery.")
     }
@@ -364,19 +373,31 @@ enum RenderPreviews {
         func refresh(_ number: Int) {
             gallery.update(
                 media: [details.entry], folders: [], selectedURL: fixture, selectedURLs: [fixture],
-                folderAccess: access, fileAccess: nil, generation: 0, refresh: number, preferences: Preferences(),
+                folderAccess: access, fileAccess: nil, thumbnailGeneration: 0, reloadToken: number,
+                preferences: Preferences(),
                 totalCount: 1, readingFolder: false, readingDetails: false, filterSummary: "")
         }
         refresh(0)
         for (index, thumbnailFirst) in [true, false].enumerated() {
             gallery.showPreview(full, details: details)
             refresh(index + 1)
-            if thumbnailFirst { gallery.showPreview(small) } else { gallery.fullPreviewFailed() }
+            gallery.beginPreview(loadFullSize: true)
+            if thumbnailFirst { gallery.showPreview(small) } else { gallery.previewFailed(fullSize: true) }
             guard poster.image?.size.width == CGFloat(full.width) else { throw PreviewError.galleryFailed(line: #line) }
-            if thumbnailFirst { gallery.fullPreviewFailed() } else { gallery.showPreview(small) }
+            if thumbnailFirst { gallery.previewFailed(fullSize: true) } else { gallery.showPreview(small) }
             guard poster.image?.size.width == CGFloat(small.width) else {
                 throw PreviewError.galleryFailed(line: #line)
             }
+        }
+        // Both failures are required for photos, regardless of completion order.
+        for (index, fullFirst) in [true, false].enumerated() {
+            gallery.showPreview(full, details: details)
+            refresh(index + 3)
+            gallery.beginPreview(loadFullSize: true)
+            gallery.previewFailed(fullSize: fullFirst)
+            guard poster.image?.size.width == CGFloat(full.width) else { throw PreviewError.galleryFailed(line: #line) }
+            gallery.previewFailed(fullSize: !fullFirst)
+            guard poster.image == nil else { throw PreviewError.galleryFailed(line: #line) }
         }
     }
 
@@ -762,15 +783,10 @@ enum RenderPreviews {
         defer { window.close() }
         window.setContentSize(NSSize(width: 720, height: 480))
         func completedAttempts() throws -> [URL] {
-            var result: [URL]?
-            let check = Task {
+            try waitForAsync {
                 await viewer.waitForFolderThumbnails()
-                result = attempts.withLock { $0 }
+                return attempts.withLock { $0 }
             }
-            defer { check.cancel() }
-            try waitUntil { result != nil }
-            guard let result else { throw PreviewError.galleryFailed(line: #line) }
-            return result
         }
         viewer.open(folder)
         try waitUntil { viewer.recordedEntry(at: photos[0])?.pixelSize != nil }
@@ -944,13 +960,7 @@ enum RenderPreviews {
         let expectedBytes =
             landscape.bytesPerRow * landscape.height * (urls.count - 1)
             + portrait.bytesPerRow * portrait.height
-        var folderReady = false
-        let check = Task {
-            while await loader.cachedBytes != expectedBytes { try await Task.sleep(for: .milliseconds(20)) }
-            folderReady = true
-        }
-        defer { check.cancel() }
-        try waitUntil { folderReady }
+        try waitForAsync { await loader.cachedBytes == expectedBytes ? () : nil }
         // Overlay geometry must locate the actual pixels, including the rotated portrait fixture.
         for index in 1...6 {
             guard
@@ -1393,13 +1403,7 @@ enum RenderPreviews {
         try waitForGallery { viewer.recordedEntry(at: next)?.pixelSize != nil }
         viewer.toggleGallery()
         try waitUntil { !view.isHidden }
-        var prefetched = false
-        let check = Task {
-            while await store.cachedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
-            prefetched = true
-        }
-        defer { check.cancel() }
-        try waitUntil { prefetched }
+        try waitForAsync { await store.cachedBytes > 0 ? () : nil }
         try focusForKeyEvents(window)
         guard let firstPlayer = view.player, let item = firstPlayer.currentItem, firstPlayer.rate == 0 else {
             throw PreviewError.movieFailed(line: #line)
@@ -2413,6 +2417,31 @@ enum RenderPreviews {
         guard ready() else { throw PreviewError.timedOut(line: line) }
     }
 
+    /// Pumps AppKit while an asynchronous check runs. Only a nil result requests another poll.
+    @discardableResult
+    private static func waitForAsync<T>(
+        line: Int = #line, _ body: @escaping @MainActor () async throws -> T?
+    ) throws -> T {
+        var result: Result<T, Error>?
+        let task = Task {
+            do {
+                while !Task.isCancelled {
+                    if let value = try await body() {
+                        result = .success(value)
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            } catch {
+                result = .failure(error)
+            }
+        }
+        defer { task.cancel() }
+        try waitUntil(line: line) { result != nil }
+        guard let result else { throw PreviewError.timedOut(line: line) }
+        return try result.get()
+    }
+
     /// A direct open can set the title and retain the previous image before the folder request appears.
     /// Decline the actual sheet before checking the new file so it cannot block later automatic refreshes.
     private static func waitForSingleFile(in window: NSWindow, line: Int = #line, _ ready: () -> Bool) throws {
@@ -2991,12 +3020,7 @@ enum RenderPreviews {
         viewer.toggleGallery()
         // Hold the actual cached pixels to detect an unnecessary decode of an unchanged sibling.
         func firstThumbnail() throws -> CGImage {
-            var image: CGImage?
-            let task = Task { image = try await loader.load(at: first, access: FileAccess(url: folder)).image }
-            defer { task.cancel() }
-            try waitUntil { image != nil }
-            guard let image else { throw PreviewError.refreshFailed(line: #line) }
-            return image
+            try waitForAsync { try await loader.load(at: first, access: FileAccess(url: folder)).image }
         }
         let original = try firstThumbnail()
         let third = folder.appendingPathComponent("c.png")

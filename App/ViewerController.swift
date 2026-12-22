@@ -2,7 +2,6 @@ import AppKit
 import LuloCore
 import LuloImaging
 import UniformTypeIdentifiers
-import os
 
 extension MediaTransfer.Action {
     fileprivate var verb: String { self == .copy ? "Copy" : "Move" }
@@ -58,11 +57,12 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var sliderWidth: NSLayoutConstraint?
     private var breadcrumbWidth: NSLayoutConstraint?
     private var thumbnailTask: Task<Void, Never>?
-    private let pendingThumbnailOrder = OSAllocatedUnfairLock<ViewingSession?>(initialState: nil)
+    private var orderVersion = 0
+    private var reorderTask: Task<Void, Never>?
     private var folderThumbnailTask: Task<Void, Never>? {
         didSet {
             oldValue?.cancel()
-            if folderThumbnailTask == nil { pendingThumbnailOrder.withLock { $0 = nil } }
+            reorderTask?.cancel()
         }
     }
     private var prefetchedListing = false
@@ -497,7 +497,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     @objc func trashCurrentMedia() {
         guard canTrashCurrentMedia, let window, let url = session.selectedURL,
-            let access = url == openedURL ? fileAccess : folderAccess
+            let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
         else { return }
         let generation = session.generation
         let alert = NSAlert()
@@ -858,7 +858,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         metadataPanel.clear()
         breadcrumb.rating.stringValue = ""
         window?.title = url.lastPathComponent
-        let access = url == openedURL ? fileAccess : folderAccess
+        let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
         if MediaFormat.isMovie(url), let access {
             loadMovie(at: url, access: access)
             return
@@ -969,25 +969,31 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             let folderAccess,
             readingDetails || (folderScanned && !refreshingFolder)
         else { return }
-        // Publish the latest snapshot without sending the loader back to the main actor for every file.
-        pendingThumbnailOrder.withLock { [session] in $0 = session }
-        guard folderThumbnailTask == nil else { return }
-        folderThumbnailTask = Task(priority: .utility) {
-            [weak self, thumbnailLoader, fileAccess, thumbnailGeneration, pendingThumbnailOrder] in
-            let nextOrder: @Sendable () async -> [MediaEntry]? = {
-                let snapshot = pendingThumbnailOrder.withLock { pending -> ViewingSession? in
-                    guard !Task.isCancelled else { return nil }
-                    defer { pending = nil }
-                    return pending
-                }
-                return snapshot?.thumbnailOrder
+        orderVersion += 1
+        let version = orderVersion
+        if folderThumbnailTask != nil {
+            reorderTask?.cancel()
+            reorderTask = Task(priority: .utility) { [thumbnailLoader, session] in
+                let order = await Self.displayOrder(in: session)
+                await thumbnailLoader.reorderPrefetch(order, version: version)
             }
-            guard let entries = await nextOrder() else { return }
-            await thumbnailLoader.prefetch(
-                entries, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration,
-                updatedOrder: nextOrder)
-            if !Task.isCancelled { self?.prefetchedListing = true }
+            return
         }
+        folderThumbnailTask = Task(priority: .utility) {
+            [weak self, thumbnailLoader, session, fileAccess, thumbnailGeneration] in
+            let order = await Self.displayOrder(in: session)
+            await thumbnailLoader.prefetch(
+                order, folderAccess: folderAccess, fileAccess: fileAccess, generation: thumbnailGeneration,
+                version: version)
+            guard !Task.isCancelled, let self else { return }
+            self.prefetchedListing = true
+            self.reorderTask?.cancel()
+        }
+    }
+
+    // The grid already sorted the matching files. Sorting a large hidden group can take much longer.
+    @concurrent private static func displayOrder(in session: ViewingSession) async -> [URL] {
+        session.entriesInDisplayOrder.map(\.url)
     }
 
     #if LULO_PREVIEWS
@@ -1007,7 +1013,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         guard let url = neighbor.selectedURL, url != session.selectedURL, !MediaFormat.isMovie(url) else {
             return
         }
-        let access = url == openedURL ? fileAccess : folderAccess
+        let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
         guard let access else { return }
         let generation = cacheGeneration
         let store = imageStore
@@ -1112,7 +1118,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             gallery.update(
                 media: entries, folders: folders, selectedURL: selectedGalleryFolder ?? session.selectedURL,
                 selectedURLs: gallerySelection, folderAccess: folderAccess,
-                fileAccess: fileAccess, generation: thumbnailGeneration, refresh: cacheGeneration,
+                fileAccess: fileAccess, thumbnailGeneration: thumbnailGeneration, reloadToken: cacheGeneration,
                 preferences: session.preferences,
                 totalCount: session.entries.count, readingFolder: refreshingFolder || readingDetails,
                 readingDetails: readingDetails,
@@ -1444,20 +1450,17 @@ extension ViewerController {
         presentationKey = key
         thumbnailTask?.cancel()
         posterTask?.cancel()
-        guard preview || blur, let url, let access = url == openedURL ? fileAccess : folderAccess else {
+        guard preview || blur, let url,
+            let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
+        else {
             if url == nil { background.setImages(nil) }
             return
         }
         let loader = thumbnailLoader
         let renderer = backgroundRenderer
         let generation = thumbnailGeneration
-        // Either size can supply the poster. Only clear the previous picture if both attempts fail.
         let loadFullPreview = preview && !MediaFormat.isMovie(url)
-        var remainingAttempts = loadFullPreview ? 2 : 1
-        func previewFailed(_ gallery: GalleryView) {
-            remainingAttempts -= 1
-            if remainingAttempts == 0 { gallery.previewFailed() }
-        }
+        if preview { gallery.beginPreview(loadFullSize: loadFullPreview) }
         thumbnailTask = Task { [weak self] in
             do {
                 let thumbnail = try await loader.load(at: url, access: access, generation: generation)
@@ -1470,7 +1473,7 @@ extension ViewerController {
                 }
             } catch {
                 guard !Task.isCancelled, let self, self.presentationKey == key else { return }
-                if preview { previewFailed(self.gallery) }
+                if preview { self.gallery.previewFailed(fullSize: false) }
                 if blur { self.background.setImages(nil) }
             }
         }
@@ -1484,8 +1487,7 @@ extension ViewerController {
                     self.gallery.showPreview(loaded.image, details: loaded.details)
                 } catch {
                     guard !Task.isCancelled, let self, self.presentationKey == key else { return }
-                    self.gallery.fullPreviewFailed()
-                    previewFailed(self.gallery)
+                    self.gallery.previewFailed(fullSize: true)
                 }
             }
         }

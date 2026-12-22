@@ -35,10 +35,25 @@ struct DecodedImageCache<Value: Sendable> {
         return entry.value
     }
 
-    mutating func store(
-        _ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int,
-        onEvict: (URL, FileStamp) -> Void = { _, _ in }
-    ) {
+    /// Check every victim before changing the cache. A single larger thumbnail can displace several
+    /// smaller entries, including one from the current folder after entries from other folders.
+    func canInsert(byteCost cost: Int, protecting folder: URL) -> Bool {
+        guard countLimit > 0, cost <= byteLimit else { return false }
+        var bytes = cachedBytes
+        var count = entries.count
+        var candidate = oldest
+        while bytes > byteLimit - cost || count >= countLimit {
+            guard let url = candidate, let entry = entries[url],
+                !url.deletingLastPathComponent().hasSamePath(as: folder)
+            else { return false }
+            bytes -= entry.cost
+            count -= 1
+            candidate = entry.newer
+        }
+        return true
+    }
+
+    mutating func store(_ value: Value, for url: URL, stamp: FileStamp, byteCost cost: Int) {
         // A caller with a smaller budget may be able to retain only the poster.
         guard countLimit > 0, cost <= byteLimit else { return }
         if let previous = entries[url] {
@@ -52,7 +67,6 @@ struct DecodedImageCache<Value: Sendable> {
         while cachedBytes > byteLimit - cost || entries.count >= countLimit {
             guard let oldest, let entry = entries[oldest] else { preconditionFailure("Missing LRU entry") }
             remove(oldest, entry)
-            onEvict(oldest, entry.stamp)
         }
         append(url, Entry(stamp: stamp, value: value, cost: cost))
         cachedBytes += cost

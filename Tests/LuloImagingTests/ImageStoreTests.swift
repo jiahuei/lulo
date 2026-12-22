@@ -16,9 +16,8 @@ func decodedCacheRecencyAndMultipleEvictions() throws {
             cache.store(index, for: urls[index], stamp: stamp, byteCost: 1)
         }
         #expect(cache.cachedValue(for: urls[1], stamp: stamp) == 1)
-        var evicted: [URL] = []
-        cache.store(4, for: urls[4], stamp: stamp, byteCost: 3) { url, _ in evicted.append(url) }
-        #expect(evicted == [urls[0], urls[2], urls[3]])
+        cache.store(4, for: urls[4], stamp: stamp, byteCost: 3)
+        for index in [0, 2, 3] { #expect(cache.cachedValue(for: urls[index], stamp: stamp) == nil) }
         #expect(cache.cachedBytes == 4)
         #expect(cache.cachedValue(for: urls[1], stamp: stamp) == 1)
         #expect(cache.cachedValue(for: urls[4], stamp: stamp) == 4)
