@@ -807,14 +807,21 @@ func folderPrefetchReclaimsPreviousFolder() async throws {
     let old = other.appendingPathComponent("old.png")
     let urls = ["a", "b", "c"].map { folder.appendingPathComponent("\($0).png") }
     for url in urls + [old] { try fixture(at: url) }
-    let loader = ThumbnailLoader(countLimit: 2)
+    let gate = DecodeGate()
+    let loader = ThumbnailLoader(countLimit: 2) { url in
+        gate.enter(url) { _ in false }
+        return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+    }
     _ = try await loader.load(at: old, access: previous)
     await loader.prefetch(urls, folderAccess: access, fileAccess: nil, generation: 0)
+    #expect(gate.decodedURLs == [old, urls[0], urls[1]])
     let visible = try await loader.load(at: urls[0], access: access)
     await loader.prefetch(urls, folderAccess: access, fileAccess: nil, generation: 0)
+    #expect(gate.decodedURLs.count == 3)
     _ = try await loader.load(at: urls[2], access: access)
     let retained = try await loader.load(at: urls[0], access: access)
     #expect(retained.image === visible.image)
+    #expect(gate.decodedURLs == [old] + urls)
 }
 
 /// Ensures the exact size check rejects an insertion before it removes even the first of multiple victims.
