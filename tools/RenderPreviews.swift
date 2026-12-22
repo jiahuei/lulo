@@ -3,8 +3,10 @@ import AppKit
 import Darwin
 import ImageIO
 import LuloCore
-import LuloImaging
 import UniformTypeIdentifiers
+import os
+
+@testable import LuloImaging
 
 /// Renders the actual viewer with synthetic data and checks that controls and metadata fit its window.
 @main
@@ -106,6 +108,7 @@ enum RenderPreviews {
         try verifyObsoleteFolderScan(fixture: fixture)
         try verifyObsoleteRefresh(fixture: fixture)
         try verifyGallery(fixture: fixture, output: output)
+        try verifySingleGalleryPass(fixture: fixture)
         try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
         try verifyPreviewFallback(fixture: fixture)
@@ -732,6 +735,58 @@ enum RenderPreviews {
             ]
         else { throw PreviewError.galleryFailed(line: #line) }
         print("Verified gallery gestures, Command-A, cancellation, copies, partial moves, retry and wraparound.")
+    }
+
+    /// Ensures returning to a completed listing skips prefetch, while repairing an offscreen file reloads it.
+    private static func verifySingleGalleryPass(fixture: URL) throws {
+        let saved = Preferences(defaults: .standard)
+        Preferences().save(to: .standard)
+        defer { saved.save(to: .standard) }
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let photos = (1...39).map { folder.appendingPathComponent("photo\($0).png") }
+        for url in photos { try FileManager.default.copyItem(at: fixture, to: url) }
+        // A corrupt file has no cache entry, so even a pass that hits every valid thumbnail is observable.
+        let broken = folder.appendingPathComponent("z.png")
+        try Data().write(to: broken)
+        let attempts = OSAllocatedUnfairLock(initialState: [URL]())
+        let loader = ThumbnailLoader { url in
+            attempts.withLock { $0.append(url) }
+            return try LoadedThumbnail(image: ImageLoader.thumbnail(at: url))
+        }
+        let viewer = ViewerController(thumbnailLoader: loader)
+        guard let window = viewer.window, let root = window.contentView,
+            let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.missingWindow }
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 720, height: 480))
+        func completedAttempts() throws -> [URL] {
+            var result: [URL]?
+            let check = Task {
+                await viewer.waitForFolderThumbnails()
+                result = attempts.withLock { $0 }
+            }
+            defer { check.cancel() }
+            try waitUntil { result != nil }
+            guard let result else { throw PreviewError.galleryFailed(line: #line) }
+            return result
+        }
+        viewer.open(folder)
+        try waitUntil { viewer.recordedEntry(at: photos[0])?.pixelSize != nil }
+        let initial = try completedAttempts()
+        guard initial.count == 40, Set(initial) == Set(photos + [broken]),
+            !collection.visibleItems().contains(where: { $0.textField?.stringValue == broken.lastPathComponent })
+        else { throw PreviewError.galleryFailed(line: #line) }
+        viewer.toggleGallery()
+        try waitUntil { viewer.canTrashCurrentMedia }
+        viewer.toggleGallery()
+        guard viewer.isGalleryVisible, try completedAttempts() == initial else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        try Data(contentsOf: fixture).write(to: broken, options: .atomic)
+        try waitUntil { viewer.recordedEntry(at: broken)?.pixelSize != nil }
+        guard try completedAttempts() == initial + [broken] else { throw PreviewError.galleryFailed(line: #line) }
+        print("Verified a single Gallery pass across viewer navigation and one decode after an offscreen repair.")
     }
 
     /// Ensures Gallery loads the whole folder and preserves ratings, selection, filters, and Trash restrictions.

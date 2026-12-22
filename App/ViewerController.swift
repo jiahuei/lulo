@@ -973,6 +973,13 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    #if LULO_PREVIEWS
+        /// Let the native harness check decode counts after any scheduled folder pass has completed.
+        func waitForFolderThumbnails() async {
+            await folderThumbnailTask?.value
+        }
+    #endif
+
     private func prefetchNeighbor() {
         prefetchTask?.cancel()
         guard !galleryVisible, !canvas.isLoading, canvas.image != nil || movie.isActive,
