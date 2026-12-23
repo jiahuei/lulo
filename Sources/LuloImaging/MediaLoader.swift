@@ -137,6 +137,11 @@ public final class FileAccess: @unchecked Sendable {
     public let parentAccess: FileAccess?
     private let scoped: Bool
 
+    /// A directly opened file can have its own grant, including when discovery would skip it.
+    public static func forMedia(at url: URL, file: FileAccess?, folder: FileAccess?) -> FileAccess? {
+        file?.url == url ? file : folder
+    }
+
     public init(url: URL) {
         self.url = url
         parentAccess = nil

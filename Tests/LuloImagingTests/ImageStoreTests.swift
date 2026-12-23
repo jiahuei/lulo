@@ -4,6 +4,26 @@ import Testing
 
 @testable import LuloImaging
 
+/// Ensures moving a middle entry to the newest end preserves the eviction order across a multi-entry removal.
+@Test
+func decodedCacheRecencyAndMultipleEvictions() throws {
+    try withFolder { folder in
+        let urls = (0..<5).map { folder.appendingPathComponent("\($0).png") }
+        try fixture(at: urls[0])
+        let stamp = try FileStamp.validated(at: urls[0])
+        var cache = DecodedImageCache<Int>(byteLimit: 4)
+        for index in 0..<4 {
+            cache.store(index, for: urls[index], stamp: stamp, byteCost: 1)
+        }
+        #expect(cache.cachedValue(for: urls[1], stamp: stamp) == 1)
+        cache.store(4, for: urls[4], stamp: stamp, byteCost: 3)
+        for index in [0, 2, 3] { #expect(cache.cachedValue(for: urls[index], stamp: stamp) == nil) }
+        #expect(cache.cachedBytes == 4)
+        #expect(cache.cachedValue(for: urls[1], stamp: stamp) == 1)
+        #expect(cache.cachedValue(for: urls[4], stamp: stamp) == 4)
+    }
+}
+
 /// Ensures revisits reuse decoded pixels, recently used images survive eviction, and retained bytes stay bounded.
 @Test
 func imageStoreReuseAndBudget() async throws {

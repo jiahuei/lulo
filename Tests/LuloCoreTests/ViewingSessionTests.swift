@@ -64,6 +64,40 @@ func sortInBothDirections(_ method: SortMethod) {
     #expect(names(session) == Array(expected.reversed()))
 }
 
+/// Ensures both parts of the thumbnail pass follow Gallery, including tie breaks and missing metadata.
+@Test(arguments: SortMethod.allCases)
+func entriesInDisplayOrderFollowsGallery(_ method: SortMethod) {
+    let files = [
+        entry("photo10.png", rating: 4, captured: 10), entry("photo3.jpg", rating: 4, created: 5),
+        entry("photo2.png", rating: 4, captured: 10), entry("photo1.png", rating: 2, captured: 30),
+        entry("photo11.jpg"), entry("photo5.png", rating: 5, captured: 20),
+    ]
+    for ascending in [true, false] {
+        var session = ViewingSession(preferences: Preferences(sort: method, ascending: ascending))
+        session.replaceEntries(files)
+        let all = session.visibleEntries
+        #expect(session.entriesInDisplayOrder == all)
+        session.filter = MediaFilter(ratings: [4, 5], formats: [.png])
+        let matches = session.visibleEntries
+        #expect(matches.count == 3)
+        #expect(session.entriesInDisplayOrder == matches + all.filter { !matches.contains($0) })
+        session.filter = MediaFilter(formats: [.mov])
+        #expect(session.visibleEntries.isEmpty)
+        #expect(session.entriesInDisplayOrder == all)
+    }
+}
+
+/// Ensures rating filters and order change together when a provisional listing receives its details.
+@Test
+func entriesInDisplayOrderAfterMetadata() {
+    var session = ViewingSession(preferences: Preferences(sort: .rating, ascending: false))
+    session.filter = MediaFilter(ratings: [3])
+    session.showListing([pending("a.png"), pending("c.png"), pending("b.png")])
+    #expect(session.entriesInDisplayOrder.map { $0.url.lastPathComponent } == ["c.png", "b.png", "a.png"])
+    session.replaceEntries([entry("a.png", rating: 3), entry("c.png"), entry("b.png", rating: 5)])
+    #expect(session.entriesInDisplayOrder.map { $0.url.lastPathComponent } == ["a.png", "b.png", "c.png"])
+}
+
 /// Ensures capture dates take precedence, creation dates provide fallback, and missing dates sort by filename.
 @Test
 func timeFallbackAndMissingValues() {

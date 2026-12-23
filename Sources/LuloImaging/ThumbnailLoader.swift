@@ -25,6 +25,8 @@ public actor ThumbnailLoader {
     public var cachedBytes: Int { cache.cachedBytes }
     let maxConcurrentDecodes: Int
     private var cache: DecodedImageCache<LoadedThumbnail>
+    private var nextOrder: (version: Int, urls: [URL])?
+    private enum PrefetchLimit: Error { case reached }
     private var generation = 0
     private var active: [FileVersion: Kind] = [:]
     private var nextID: UInt64 = 0
@@ -67,21 +69,74 @@ public actor ThumbnailLoader {
     public func load(
         at url: URL, access: FileAccess, generation: Int = 0, animateMovie: Bool = false
     ) async throws -> LoadedThumbnail {
+        try await load(
+            at: url, access: access, generation: generation, priority: animateMovie ? .animation : .visible)
+    }
+
+    /// Sorting can finish out of order. Only the latest update is needed between requests.
+    public func reorderPrefetch(_ urls: [URL], version: Int) {
+        guard !Task.isCancelled, version > (nextOrder?.version ?? -1) else { return }
+        nextOrder = (version, urls)
+    }
+
+    /// Supply the full listing, including filtered files. Reordering may remove or rearrange pending
+    /// files only. Adding files requires a fresh listing and a new pass.
+    public func prefetch(
+        _ urls: [URL], folderAccess: FileAccess, fileAccess: FileAccess?, generation: Int, version: Int = 0
+    ) async {
+        var pending = urls[...]
+        var appliedVersion = version
+        while !pending.isEmpty {
+            // Let visible requests run between consecutive cache hits.
+            await Task.yield()
+            guard !Task.isCancelled, generation >= self.generation else { return }
+            if let order = nextOrder {
+                nextOrder = nil
+                if order.version > appliedVersion {
+                    appliedVersion = order.version
+                    let remaining = Set(pending)
+                    pending = order.urls.filter { remaining.contains($0) }[...]
+                }
+            }
+            guard let url = pending.popFirst(),
+                let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
+            else { return }
+            do {
+                _ = try await load(
+                    at: url, access: access, generation: generation, priority: .prefetch,
+                    protecting: folderAccess.url)
+            } catch is PrefetchLimit {
+                return
+            } catch {
+                // Unreadable files report errors only when displayed.
+                continue
+            }
+        }
+    }
+
+    private func load(
+        at url: URL, access: FileAccess, generation: Int, priority: Priority, protecting folder: URL? = nil
+    ) async throws -> LoadedThumbnail {
         try Task.checkCancellation()
         defer { withExtendedLifetime(access) {} }
         if generation > self.generation {
             cache.removeAll()
             self.generation = generation
         }
-        let kind: Kind = MediaFormat.isMovie(url) ? .movie(animateMovie ? .animation : .poster) : .photo
+        let kind: Kind = MediaFormat.isMovie(url) ? .movie(priority == .animation ? .animation : .poster) : .photo
         var slot: FileVersion?
         defer { if let slot { release(slot) } }
         while true {
             try Task.checkCancellation()
             let stamp = try FileStamp.validated(at: url)
             let file = FileVersion(url: url, stamp: stamp, generation: generation)
-            let cached = self.generation == generation ? cache.cachedValue(for: url, stamp: stamp) : nil
+            let cached =
+                self.generation == generation
+                ? cache.cachedValue(for: url, stamp: stamp, promote: priority != .prefetch) : nil
             if let cached, kind != .movie(.animation) || cached.additionalFrames != nil { return cached }
+
+            // Even a one-byte insertion can require eviction at the count or byte limit.
+            if let folder, !cache.canInsert(byteCost: 1, protecting: folder) { throw PrefetchLimit.reached }
 
             // A file may have changed while queued. Only use a reservation for the version it covered.
             if let reserved = slot, reserved != file {
@@ -90,7 +145,7 @@ public actor ThumbnailLoader {
             }
             if slot == nil {
                 if !canStart(file, kind: kind) {
-                    switch try await wait(for: file, kind: kind) {
+                    switch try await wait(for: file, kind: kind, priority: priority) {
                     case .slot:
                         slot = file
                         continue
@@ -116,6 +171,14 @@ public actor ThumbnailLoader {
                 }
             }
             if case .success(let loaded) = result, self.generation == generation {
+                // The actual size and available room are known only now. A tile that joined
+                // the decode while scrolling is a visible request and may use ordinary LRU eviction.
+                if let folder, !waiters.contains(where: { $0.file == file && $0.priority == .visible }) {
+                    try Task.checkCancellation()
+                    guard cache.canInsert(byteCost: loaded.byteCost, protecting: folder) else {
+                        throw PrefetchLimit.reached
+                    }
+                }
                 cache.store(loaded, for: url, stamp: stamp, byteCost: loaded.byteCost)
             }
             beforeDeliver?()
@@ -134,7 +197,7 @@ public actor ThumbnailLoader {
         return active.values.count { $0 != .photo } < max(1, maxConcurrentDecodes - 1)
     }
 
-    private func wait(for file: FileVersion, kind: Kind) async throws -> WaitOutcome {
+    private func wait(for file: FileVersion, kind: Kind, priority: Priority) async throws -> WaitOutcome {
         try Task.checkCancellation()
         let id = nextID
         nextID &+= 1
@@ -144,15 +207,10 @@ public actor ThumbnailLoader {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let waiter = Waiter(id: id, file: file, kind: kind, continuation: continuation)
-                // Preserve arrival order within each priority. Empty tiles come before motion.
-                if kind != .movie(.animation),
-                    let firstAnimation = waiters.firstIndex(where: { $0.kind == .movie(.animation) })
-                {
-                    waiters.insert(waiter, at: firstAnimation)
-                } else {
-                    waiters.append(waiter)
-                }
+                let waiter = Waiter(id: id, file: file, kind: kind, priority: priority, continuation: continuation)
+                // Preserve arrival order within each priority, including when a prefetched file comes into view.
+                let index = waiters.firstIndex { $0.priority.rawValue > priority.rawValue } ?? waiters.endIndex
+                waiters.insert(waiter, at: index)
                 onWait?()
             }
         } onCancel: {
@@ -211,6 +269,10 @@ public actor ThumbnailLoader {
         case movie(MovieLoader.Preview)
     }
 
+    private enum Priority: Int {
+        case visible, animation, prefetch
+    }
+
     private struct FileVersion: Hashable {
         let url: URL
         let stamp: FileStamp
@@ -221,6 +283,7 @@ public actor ThumbnailLoader {
         let id: UInt64
         let file: FileVersion
         let kind: Kind
+        let priority: Priority
         let continuation: CheckedContinuation<WaitOutcome, Error>
     }
 }
