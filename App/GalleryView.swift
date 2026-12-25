@@ -578,6 +578,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             // Use the transformed thumbnail so folder discovery needn't open every movie to size Rows.
             let ratio = Double(size.width / size.height)
             self.movieAspectRatios[url] = ratio
+            // Register first so didEndDisplaying can remove the tile if it leaves the prepared area during layout.
             self.movieTiles[url] = tile
             if self.collectionLayout.aspectRatios[indexPath.item] != ratio {
                 self.collectionLayout.aspectRatios[indexPath.item] = ratio

@@ -112,7 +112,10 @@ enum RenderPreviews {
         try verifyObsoleteRefresh(fixture: fixture)
         try verifyGallery(fixture: fixture, output: output)
         try verifySingleGalleryPass(fixture: fixture)
-        try verifyGalleryThumbnailOrder(fixture: fixture)
+        // Exercise a jump into both a single column and a row shared by multiple tiles.
+        for width in [720.0, 820] {
+            try verifyGalleryThumbnailOrder(fixture: fixture, width: width)
+        }
         try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
         try verifyPreviewFallback(fixture: fixture)
@@ -810,7 +813,7 @@ enum RenderPreviews {
     }
 
     /// Ensures sorting and filtering redirect a running pass while newly visible tiles can load immediately.
-    private static func verifyGalleryThumbnailOrder(fixture: URL) throws {
+    private static func verifyGalleryThumbnailOrder(fixture: URL, width: CGFloat) throws {
         let saved = Preferences(defaults: .standard)
         Preferences(previewTileSize: 220).save(to: .standard)
         let folder = try temporaryFolder()
@@ -842,7 +845,7 @@ enum RenderPreviews {
         guard let window = viewer.window, let root = window.contentView,
             let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.missingWindow }
-        window.setContentSize(NSSize(width: 720, height: 480))
+        window.setContentSize(NSSize(width: width, height: 480))
         let controls = try filterCheckboxes(window)
         guard let descending = controls["Descending"], let five = controls["5 Stars"] else {
             throw PreviewError.missingFilterControls(line: #line)
@@ -852,7 +855,7 @@ enum RenderPreviews {
         guard attempts.withLock({ Array($0.suffix(10)) }) == Array(files[10..<20]) else {
             throw PreviewError.galleryFailed(line: #line)
         }
-        // With one worker still held, a jump must start the visible file before the row above it.
+        // With one worker held, the next decode must serve the viewport. Any visible tile may start first.
         let jump = IndexPath(item: 45, section: 0)
         guard let frame = collection.layoutAttributesForItem(at: jump)?.frame else {
             throw PreviewError.galleryFailed(line: #line)
@@ -860,9 +863,11 @@ enum RenderPreviews {
         let beforeJump = attempts.withLock { $0.count }
         collection.scroll(NSPoint(x: 0, y: frame.minY))
         try waitForGallery { collection.item(at: jump)?.imageView?.image != nil }
-        guard attempts.withLock({ $0.dropFirst(beforeJump).first }) == files[jump.item] else {
-            throw PreviewError.galleryFailed(line: #line)
-        }
+        guard let first = attempts.withLock({ $0.dropFirst(beforeJump).first }),
+            let index = files.firstIndex(of: first),
+            let decoded = collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0)),
+            decoded.frame.intersects(collection.visibleRect)
+        else { throw PreviewError.galleryFailed(line: #line) }
 
         descending.performClick(nil)
         setFilter(five)
@@ -883,7 +888,7 @@ enum RenderPreviews {
         guard Set(actual) == Set(files), actual.filter({ middle.contains($0) }) == matching + hidden else {
             throw PreviewError.galleryFailed(line: #line)
         }
-        print("Verified visible tile priority and live Gallery reordering with filtered files last.")
+        print("Verified visible tile priority and Gallery reordering with filtered files last at \(Int(width)) points.")
     }
 
     /// Ensures Gallery loads the whole folder and preserves ratings, selection, filters, and Trash restrictions.
@@ -1238,8 +1243,7 @@ enum RenderPreviews {
                 try FileManager.default.copyItem(at: MediaFormat.isMovie(file) ? movieFixture : fixture, to: file)
             }
 
-            // In Rows, reveal the movie's own portrait shape to pull it up, or an earlier movie's
-            // shape to push it down. Release the poster only after positioning the viewport.
+            // Hold the portrait thumbnail until the viewport is in position.
             let held = files[scenario == .reflowOut ? 1 : movieIndex]
             let (gate, release) = AsyncStream<Void>.makeStream()
             defer { release.finish() }
@@ -1253,12 +1257,16 @@ enum RenderPreviews {
                     }
                     return try await MovieLoader.thumbnail(at: url, still: still, preview: preview)
                 }, decode: { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) })
-            Preferences(galleryLayout: scenario == .scroll ? .preview : .rows).save(to: .standard)
+            Preferences(galleryLayout: scenario == .scroll ? .preview : .rows, rowsTargetHeight: 200)
+                .save(to: .standard)
             let viewer = ViewerController(thumbnailLoader: loader, automaticallyRefresh: false)
             guard let window = viewer.window, let root = window.contentView,
                 let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
             else { throw PreviewError.missingWindow }
             defer { window.close() }
+            // At a 200-point row target, a 1056-point window lets the portrait move from the start
+            // of row three to the end of row two. At 900 points, an earlier portrait makes row one
+            // about 49 points taller, pushing the movie down past the bottom edge.
             let width: CGFloat =
                 switch scenario {
                 case .scroll: 720
@@ -1273,6 +1281,7 @@ enum RenderPreviews {
             guard let frame = collection.layoutAttributesForItem(at: path)?.frame else {
                 throw PreviewError.movieFailed(line: #line)
             }
+            // Start 32 points below the viewport, or expose just 24 points for the downward shift.
             try scrollToTile(frame, in: collection, gap: scenario == .reflowOut ? -24 : 32)
             let viewport = collection.visibleRect
             try waitForGallery { collection.item(at: path) != nil }
@@ -1286,6 +1295,7 @@ enum RenderPreviews {
             if scenario == .scroll {
                 RunLoop.current.run(until: Date().addingTimeInterval(2.5))
                 guard tile.image === still else { throw PreviewError.movieFailed(line: #line) }
+                // Show 88 points of the movie, then reverse while the tile is still partially visible.
                 try scrollToTile(frame, in: collection, gap: -88)
             }
             try waitForGallery { !tile.visibleRect.isEmpty && tile.image != nil && tile.image !== still }
