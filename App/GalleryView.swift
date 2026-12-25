@@ -578,11 +578,15 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             // Use the transformed thumbnail so folder discovery needn't open every movie to size Rows.
             let ratio = Double(size.width / size.height)
             self.movieAspectRatios[url] = ratio
+            self.movieTiles[url] = tile
             if self.collectionLayout.aspectRatios[indexPath.item] != ratio {
                 self.collectionLayout.aspectRatios[indexPath.item] = ratio
-                if self.presentation == .rows { self.collectionLayout.invalidateLayout() }
+                if self.presentation == .rows {
+                    // Reflow can change which movies are visible without moving the scroll view.
+                    self.collectionLayout.invalidateLayout()
+                    self.collection.layoutSubtreeIfNeeded()
+                }
             }
-            self.movieTiles[url] = tile
             self.updateMovieAnimations()
         }
     }
@@ -658,12 +662,21 @@ private final class GalleryCollectionView: NSCollectionView, NSMenuItemValidatio
     private let marquee = NSBox()
 
     override func prepareContent(in rect: NSRect) {
-        // Even a cache hit validates the file asynchronously. Give nearby tiles a head start
-        // before the first strip of a new row scrolls into view.
+        // After a jump, the row above the viewport would queue its decodes before the visible rows.
+        // On the first small scroll the prepared rect can be empty even though tiles are already visible.
+        let viewport = visibleRect
+        guard
+            preparedContentRect.intersects(viewport)
+                || visibleItems().contains(where: { $0.view.frame.intersects(viewport) })
+        else {
+            super.prepareContent(in: rect)
+            return
+        }
         let margin = (collectionViewLayout as? GalleryCollectionLayout)?.targetSize ?? 0
-        let nearby = visibleRect.insetBy(dx: 0, dy: -margin).intersection(bounds)
+        let nearby = viewport.insetBy(dx: 0, dy: -margin).intersection(bounds)
         super.prepareContent(in: rect.union(nearby))
-        // The extra tiles may still be loading. Keep AppKit asking for content as the viewport moves.
+        // Even cache hits need asynchronous validation. Reporting the extra rows as ready can
+        // delay AppKit's next request until a new row is already visible with blank tiles.
         preparedContentRect = rect
     }
 
