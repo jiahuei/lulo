@@ -90,6 +90,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collection.clicked = { [weak self] in self?.clickItem($0, modifiers: $1) }
         collection.selectedFiles = { [weak self] in self?.selectFiles(at: $0, preferred: $1) }
         scroll.documentView = collection
+        // Prepared tiles can enter or leave the viewport without a collection delegate callback.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateMovieAnimations(_:)),
+            name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -213,6 +217,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             collectionLayout.invalidateLayout()
             collection.layoutSubtreeIfNeeded()
             scrollSelectionIntoView()
+            updateMovieAnimations()
         }
     }
 
@@ -451,12 +456,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
 
     // A movie can be visible in both the grid and the poster. Share a single loop so they stay in sync.
     @objc func updateMovieAnimations(_ notification: Notification? = nil) {
+        if notification?.name == NSView.boundsDidChangeNotification, movieTiles.isEmpty { return }
         var wanted = Set<URL>()
         if animateVideoThumbnails, !isHidden, window?.isKeyWindow == true,
             window?.occlusionState.contains(.visible) == true,
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         {
-            wanted = Set(movieTiles.keys)
+            wanted = Set(movieTiles.compactMap { url, tile in tile.visibleRect.isEmpty ? nil : url })
             if !poster.isHidden, posterState == .thumbnail, let selectedURL,
                 MediaFormat.isMovie(selectedURL)
             {
@@ -651,6 +657,16 @@ private final class GalleryCollectionView: NSCollectionView, NSMenuItemValidatio
     private var scrollTask: Task<Void, Never>?
     private let marquee = NSBox()
 
+    override func prepareContent(in rect: NSRect) {
+        // Even a cache hit validates the file asynchronously. Give nearby tiles a head start
+        // before the first strip of a new row scrolls into view.
+        let margin = (collectionViewLayout as? GalleryCollectionLayout)?.targetSize ?? 0
+        let nearby = visibleRect.insetBy(dx: 0, dy: -margin).intersection(bounds)
+        super.prepareContent(in: rect.union(nearby))
+        // The extra tiles may still be loading. Keep AppKit asking for content as the viewport moves.
+        preparedContentRect = rect
+    }
+
     // With native multiple selection in both layouts, Shift-click selected just the two endpoints.
     // Even without a pasteboard writer, dragging from a tile selected only that tile. Track both here
     // so the box can start on a thumbnail and Shift-click shares the keyboard range anchor.
@@ -760,6 +776,8 @@ private final class GalleryItem: NSCollectionViewItem {
     }
     override func loadView() {
         view = preview
+        // Without clipping, each tile's drawing area can span the entire scrolling viewport.
+        preview.clipsToBounds = true
         preview.imageScaling = .scaleProportionallyUpOrDown
         imageView = preview
         textField = filename

@@ -123,6 +123,7 @@ enum RenderPreviews {
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
+        try verifyMovieScroll(fixture: fixture)
         try verifyMoviePlayback(fixture: fixture)
         try verifyMovieNavigation(fixture: fixture)
         try verifyCameraMovies()
@@ -1206,6 +1207,51 @@ enum RenderPreviews {
         )
     }
 
+    /// Ensures a movie in the extra row stays still until it scrolls into view, then stops when it leaves.
+    private static func verifyMovieScroll(fixture: URL) throws {
+        let folder = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov")
+        for index in 0..<40 {
+            let movie = index == 20
+            let file = folder.appendingPathComponent("photo\(index)." + (movie ? "mov" : "png"))
+            try FileManager.default.copyItem(at: movie ? source : fixture, to: file)
+        }
+        Preferences().save(to: .standard)
+        let viewer = ViewerController(automaticallyRefresh: false)
+        guard let window = viewer.window, let root = window.contentView,
+            let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
+        else { throw PreviewError.missingWindow }
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 720, height: 480))
+        viewer.open(folder)
+        try focusForKeyEvents(window)
+        try waitForGallery { collection.numberOfItems(inSection: 0) == 40 }
+        let path = IndexPath(item: 20, section: 0)
+        guard let frame = collection.layoutAttributesForItem(at: path)?.frame else {
+            throw PreviewError.movieFailed(line: #line)
+        }
+        let above = NSPoint(x: 0, y: frame.minY - collection.visibleRect.height - 32)
+        collection.scroll(above)
+        collection.prepareContent(in: collection.visibleRect)
+        try waitForGallery { collection.item(at: path)?.imageView?.image != nil }
+        guard let tile = collection.item(at: path)?.imageView as? GalleryThumbnailView,
+            tile.isMovie, tile.visibleRect.isEmpty
+        else { throw PreviewError.movieFailed(line: #line) }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        let still = tile.image
+        RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+        guard tile.image === still else { throw PreviewError.movieFailed(line: #line) }
+
+        collection.scroll(NSPoint(x: 0, y: above.y + 120))
+        try waitForGallery { !tile.visibleRect.isEmpty && tile.image != nil && tile.image !== still }
+        collection.scroll(above)
+        collection.prepareContent(in: collection.visibleRect)
+        let last = tile.image
+        RunLoop.current.run(until: Date().addingTimeInterval(1.3))
+        guard tile.visibleRect.isEmpty, tile.image === last else { throw PreviewError.movieFailed(line: #line) }
+    }
+
     /// Ensures a lone movie keeps its position, navigation survives focus loss, and failed movies are recoverable.
     private static func verifyMoviePlayback(fixture: URL) throws {
         let folder = try temporaryFolder()
@@ -1830,6 +1876,25 @@ enum RenderPreviews {
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
+    /// Ensures scrolling prepares the next row while each tile draws only inside its own bounds.
+    private static func verifyGalleryScrollPreparation(_ collection: NSCollectionView) throws {
+        let viewport = collection.visibleRect
+        defer { collection.scroll(viewport.origin) }
+        // Put a row just below the viewport, regardless of the tile size or toolbar height.
+        let paths = (0..<collection.numberOfItems(inSection: 0)).lazy.map { IndexPath(item: $0, section: 0) }
+        guard
+            let next = paths.compactMap({ collection.layoutAttributesForItem(at: $0) })
+                .first(where: { $0.frame.minY > viewport.maxY + 32 }), let path = next.indexPath
+        else { throw PreviewError.galleryFailed(line: #line) }
+        collection.scroll(NSPoint(x: 0, y: next.frame.minY - viewport.height - 32))
+        collection.prepareContent(in: collection.visibleRect)
+        try waitForGallery { collection.item(at: path)?.imageView?.image != nil }
+        let items = collection.visibleItems().filter { $0.view.frame.intersects(collection.visibleRect) }
+        guard !next.frame.intersects(collection.visibleRect), !items.isEmpty,
+            items.allSatisfy({ $0.view.bounds.contains($0.view.visibleRect) })
+        else { throw PreviewError.galleryFailed(line: #line) }
+    }
+
     /// Ensures Preview and Rows preserve selection and keep the custom toolbar items visible and borderless at 720 pt.
     private static func verifyD9Gallery(_ viewer: ViewerController, output: URL) throws {
         guard let window = viewer.window, let root = window.contentView,
@@ -1854,6 +1919,7 @@ enum RenderPreviews {
                     !galleryButton.isVisuallySelected,
                     layouts.buttons.allSatisfy({ !$0.isVisuallySelected && !$0.isHighlighted })
                 else { throw PreviewError.galleryFailed(line: #line) }
+                try verifyGalleryScrollPreparation(collection)
                 let before = slider.doubleValue
                 let mode = preview ? GalleryLayout.preview : .rows
                 slider.doubleValue = mode.sizeRange.lowerBound
