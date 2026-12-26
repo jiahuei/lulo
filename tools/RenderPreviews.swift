@@ -13,6 +13,8 @@ import os
 @main
 @MainActor
 enum RenderPreviews {
+    private static let movieFixture = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov")
+
     static func main() {
         do { try render() } catch {
             FileHandle.standardError.write(Data("Native preview verification failed: \(error)\n".utf8))
@@ -110,7 +112,10 @@ enum RenderPreviews {
         try verifyObsoleteRefresh(fixture: fixture)
         try verifyGallery(fixture: fixture, output: output)
         try verifySingleGalleryPass(fixture: fixture)
-        try verifyGalleryThumbnailOrder(fixture: fixture)
+        // Exercise a jump into both a single column and a row shared by multiple tiles.
+        for width in [720.0, 820] {
+            try verifyGalleryThumbnailOrder(fixture: fixture, width: width)
+        }
         try verifyGalleryTransfers(output: output)
         try verifyPreviewRetention()
         try verifyPreviewFallback(fixture: fixture)
@@ -123,6 +128,7 @@ enum RenderPreviews {
         try verifyRefreshAndRatings(output: output)
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
+        try verifyMovieScroll(fixture: fixture)
         try verifyMoviePlayback(fixture: fixture)
         try verifyMovieNavigation(fixture: fixture)
         try verifyCameraMovies()
@@ -807,7 +813,7 @@ enum RenderPreviews {
     }
 
     /// Ensures sorting and filtering redirect a running pass while newly visible tiles can load immediately.
-    private static func verifyGalleryThumbnailOrder(fixture: URL) throws {
+    private static func verifyGalleryThumbnailOrder(fixture: URL, width: CGFloat) throws {
         let saved = Preferences(defaults: .standard)
         Preferences(previewTileSize: 220).save(to: .standard)
         let folder = try temporaryFolder()
@@ -839,7 +845,7 @@ enum RenderPreviews {
         guard let window = viewer.window, let root = window.contentView,
             let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
         else { throw PreviewError.missingWindow }
-        window.setContentSize(NSSize(width: 720, height: 480))
+        window.setContentSize(NSSize(width: width, height: 480))
         let controls = try filterCheckboxes(window)
         guard let descending = controls["Descending"], let five = controls["5 Stars"] else {
             throw PreviewError.missingFilterControls(line: #line)
@@ -849,6 +855,20 @@ enum RenderPreviews {
         guard attempts.withLock({ Array($0.suffix(10)) }) == Array(files[10..<20]) else {
             throw PreviewError.galleryFailed(line: #line)
         }
+        // With one worker held, the next decode must serve the viewport. Any visible tile may start first.
+        let jump = IndexPath(item: 45, section: 0)
+        guard let frame = collection.layoutAttributesForItem(at: jump)?.frame else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        let beforeJump = attempts.withLock { $0.count }
+        collection.scroll(NSPoint(x: 0, y: frame.minY))
+        try waitForGallery { collection.item(at: jump)?.imageView?.image != nil }
+        guard let first = attempts.withLock({ $0.dropFirst(beforeJump).first }),
+            let index = files.firstIndex(of: first),
+            let decoded = collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0)),
+            decoded.frame.intersects(collection.visibleRect)
+        else { throw PreviewError.galleryFailed(line: #line) }
+
         descending.performClick(nil)
         setFilter(five)
         collection.scrollToItems(at: [IndexPath(item: 0, section: 0)], scrollPosition: .top)
@@ -868,7 +888,7 @@ enum RenderPreviews {
         guard Set(actual) == Set(files), actual.filter({ middle.contains($0) }) == matching + hidden else {
             throw PreviewError.galleryFailed(line: #line)
         }
-        print("Verified visible tile priority and live Gallery reordering with filtered files last.")
+        print("Verified visible tile priority and Gallery reordering with filtered files last at \(Int(width)) points.")
     }
 
     /// Ensures Gallery loads the whole folder and preserves ratings, selection, filters, and Trash restrictions.
@@ -1206,6 +1226,97 @@ enum RenderPreviews {
         )
     }
 
+    /// Ensures animation follows visibility when scrolling or a late portrait thumbnail moves a movie across the edge.
+    private static func verifyMovieScroll(fixture: URL) throws {
+        enum Scenario: CaseIterable { case scroll, reflowIn, reflowOut }
+        let saved = Preferences(defaults: .standard)
+        defer { saved.save(to: .standard) }
+        for scenario in Scenario.allCases {
+            let folder = try temporaryFolder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let movieIndex = 6
+            let files = (0..<12).map { index in
+                let isMovie = index == movieIndex || (scenario == .reflowOut && index == 1)
+                return folder.appendingPathComponent("photo\(index)." + (isMovie ? "mov" : "png"))
+            }
+            for file in files {
+                try FileManager.default.copyItem(at: MediaFormat.isMovie(file) ? movieFixture : fixture, to: file)
+            }
+
+            // Hold the portrait thumbnail until the viewport is in position.
+            let held = files[scenario == .reflowOut ? 1 : movieIndex]
+            let (gate, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            if scenario == .scroll { release.finish() }
+            let loader = ThumbnailLoader(
+                maxConcurrentDecodes: 4,
+                decodeMovie: { url, still, preview in
+                    if url == held, preview == .poster {
+                        var iterator = gate.makeAsyncIterator()
+                        _ = await iterator.next()
+                    }
+                    return try await MovieLoader.thumbnail(at: url, still: still, preview: preview)
+                }, decode: { try LoadedThumbnail(image: ImageLoader.thumbnail(at: $0)) })
+            Preferences(galleryLayout: scenario == .scroll ? .preview : .rows, rowsTargetHeight: 200)
+                .save(to: .standard)
+            let viewer = ViewerController(thumbnailLoader: loader, automaticallyRefresh: false)
+            guard let window = viewer.window, let root = window.contentView,
+                let collection = descendants(root).compactMap({ $0 as? NSCollectionView }).first
+            else { throw PreviewError.missingWindow }
+            defer { window.close() }
+            // At a 200-point row target, a 1056-point window lets the portrait move from the start
+            // of row three to the end of row two. At 900 points, an earlier portrait makes row one
+            // about 49 points taller, pushing the movie down past the bottom edge.
+            let width: CGFloat =
+                switch scenario {
+                case .scroll: 720
+                case .reflowIn: 1056
+                case .reflowOut: 900
+                }
+            window.setContentSize(NSSize(width: width, height: 500))
+            viewer.open(folder)
+            try focusForKeyEvents(window)
+            try waitForGallery { viewer.recordedEntry(at: files[0])?.pixelSize != nil }
+            let path = IndexPath(item: movieIndex, section: 0)
+            guard let frame = collection.layoutAttributesForItem(at: path)?.frame else {
+                throw PreviewError.movieFailed(line: #line)
+            }
+            // Start 32 points below the viewport, or expose just 24 points for the downward shift.
+            try scrollToTile(frame, in: collection, gap: scenario == .reflowOut ? -24 : 32)
+            let viewport = collection.visibleRect
+            try waitForGallery { collection.item(at: path) != nil }
+            guard let tile = collection.item(at: path)?.imageView as? GalleryThumbnailView,
+                tile.isMovie, tile.visibleRect.isEmpty == (scenario != .reflowOut)
+            else { throw PreviewError.movieFailed(line: #line) }
+            if scenario == .reflowIn { release.finish() }
+            try waitForGallery { tile.image != nil }
+            guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { continue }
+            let still = tile.image
+            if scenario == .scroll {
+                RunLoop.current.run(until: Date().addingTimeInterval(2.5))
+                guard tile.image === still else { throw PreviewError.movieFailed(line: #line) }
+                // Show 88 points of the movie, then reverse while the tile is still partially visible.
+                try scrollToTile(frame, in: collection, gap: -88)
+            }
+            try waitForGallery { !tile.visibleRect.isEmpty && tile.image != nil && tile.image !== still }
+            if scenario == .reflowIn {
+                guard collection.visibleRect == viewport else { throw PreviewError.movieFailed(line: #line) }
+                continue
+            }
+            if scenario == .reflowOut {
+                release.finish()
+            } else {
+                try scrollToTile(frame, in: collection)
+            }
+            try waitForGallery { tile.visibleRect.isEmpty }
+            let last = tile.image
+            RunLoop.current.run(until: Date().addingTimeInterval(1.3))
+            guard collection.visibleRect == viewport, collection.item(at: path)?.imageView === tile,
+                last != nil, tile.image === last
+            else { throw PreviewError.movieFailed(line: #line) }
+        }
+    }
+
     /// Ensures a lone movie keeps its position, navigation survives focus loss, and failed movies are recoverable.
     private static func verifyMoviePlayback(fixture: URL) throws {
         let folder = try temporaryFolder()
@@ -1213,8 +1324,7 @@ enum RenderPreviews {
         let movie = folder.appendingPathComponent("a.MOV")
         let photo = folder.appendingPathComponent("b.png")
         let broken = folder.appendingPathComponent("c.mov")
-        let source = URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov")
-        try FileManager.default.copyItem(at: source, to: movie)
+        try FileManager.default.copyItem(at: movieFixture, to: movie)
         try Data("invalid".utf8).write(to: broken)
         Preferences().save(to: .standard)
         let viewer = ViewerController()
@@ -1274,7 +1384,7 @@ enum RenderPreviews {
             guard view.player?.currentItem === item, player.currentTime().seconds >= position else {
                 throw PreviewError.movieFailed(line: #line)
             }
-            try Data(contentsOf: source).write(to: movie, options: .atomic)
+            try Data(contentsOf: movieFixture).write(to: movie, options: .atomic)
             try waitUntil { !view.isHidden && view.player?.currentItem !== item }
             guard let replacement = view.player, replacement.rate == 0 else {
                 throw PreviewError.movieFailed(line: #line)
@@ -1362,7 +1472,7 @@ enum RenderPreviews {
             viewer.nextItem()
             try waitUntil { canvas.image != nil && !canvas.isLoading }
             guard window.title == photo.lastPathComponent, view.isHidden, view.player == nil,
-                try Data(contentsOf: movie) == Data(contentsOf: source)
+                try Data(contentsOf: movie) == Data(contentsOf: movieFixture)
             else { throw PreviewError.movieFailed(line: #line) }
         }
 
@@ -1386,8 +1496,7 @@ enum RenderPreviews {
         try FileManager.default.copyItem(at: fixture, to: next)
         try FileManager.default.copyItem(at: fixture, to: previous)
         try FileManager.default.copyItem(at: movie, to: second)
-        try FileManager.default.copyItem(
-            at: URL(fileURLWithPath: "Tests/LuloImagingTests/Fixtures/pattern.mov"), to: third)
+        try FileManager.default.copyItem(at: movieFixture, to: third)
         Preferences(galleryLayout: .rows).save(to: .standard)
         let store = ImageStore()
         let viewer = ViewerController(imageStore: store, automaticallyRefresh: false)
@@ -1830,6 +1939,46 @@ enum RenderPreviews {
         guard timer?.isValid != true else { throw PreviewError.galleryFailed(line: #line) }
     }
 
+    // A positive gap leaves the tile below the viewport. Wheel events let AppKit decide when to
+    // prepare more content, including when scrolling reverses before the next row is fully visible.
+    private static func scrollToTile(_ frame: NSRect, in collection: NSCollectionView, gap: CGFloat = 32) throws {
+        guard let scroll = collection.enclosingScrollView else { throw PreviewError.missingWindow }
+        let distance = Int((collection.visibleRect.maxY + gap - frame.minY).rounded())
+        for offset in stride(from: 0, to: abs(distance), by: 32) {
+            let delta = distance.signum() * min(32, abs(distance) - offset)
+            guard
+                let wheel = CGEvent(
+                    scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: Int32(delta), wheel2: 0,
+                    wheel3: 0)
+            else { throw PreviewError.galleryFailed(line: #line) }
+            wheel.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            guard let event = NSEvent(cgEvent: wheel) else { throw PreviewError.galleryFailed(line: #line) }
+            scroll.scrollWheel(with: event)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        guard abs(collection.visibleRect.maxY + gap - frame.minY) <= 1 else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+    }
+
+    /// Ensures scrolling prepares the next row while each tile draws only inside its own bounds.
+    private static func verifyGalleryScrollPreparation(_ collection: NSCollectionView) throws {
+        let viewport = collection.visibleRect
+        defer { collection.scroll(viewport.origin) }
+        // Scroll across multiple row boundaries so AppKit must replenish the prepared area.
+        let paths = (0..<collection.numberOfItems(inSection: 0)).lazy.map { IndexPath(item: $0, section: 0) }
+        guard
+            let next = paths.compactMap({ collection.layoutAttributesForItem(at: $0) })
+                .first(where: { $0.frame.minY > viewport.maxY + 2 * $0.frame.height }), let path = next.indexPath
+        else { throw PreviewError.galleryFailed(line: #line) }
+        try scrollToTile(next.frame, in: collection)
+        try waitForGallery { collection.item(at: path)?.imageView?.image != nil }
+        let items = collection.visibleItems().filter { $0.view.frame.intersects(collection.visibleRect) }
+        guard !next.frame.intersects(collection.visibleRect), !items.isEmpty,
+            items.allSatisfy({ $0.view.bounds.contains($0.view.visibleRect) })
+        else { throw PreviewError.galleryFailed(line: #line) }
+    }
+
     /// Ensures Preview and Rows preserve selection and keep the custom toolbar items visible and borderless at 720 pt.
     private static func verifyD9Gallery(_ viewer: ViewerController, output: URL) throws {
         guard let window = viewer.window, let root = window.contentView,
@@ -1854,6 +2003,7 @@ enum RenderPreviews {
                     !galleryButton.isVisuallySelected,
                     layouts.buttons.allSatisfy({ !$0.isVisuallySelected && !$0.isHighlighted })
                 else { throw PreviewError.galleryFailed(line: #line) }
+                try verifyGalleryScrollPreparation(collection)
                 let before = slider.doubleValue
                 let mode = preview ? GalleryLayout.preview : .rows
                 slider.doubleValue = mode.sizeRange.lowerBound

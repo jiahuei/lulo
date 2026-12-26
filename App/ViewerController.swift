@@ -111,13 +111,18 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private var changeMonitor: MediaChangeMonitor?
     private var automaticRefreshTask: Task<Void, Never>?
 
+    // Swift 6.4 warns that `await` is unnecessary when this actor call is in a default argument closure.
+    private nonisolated static func defaultMoveToTrash(at url: URL, access: FileAccess) async throws {
+        _ = try await MediaTrash().move(at: url, access: access)
+    }
+
     init(
         imageStore: ImageStore = ImageStore(),
         thumbnailLoader: ThumbnailLoader = ThumbnailLoader(),
         discoverContents: @escaping DiscoverContents = {
             try MediaLoader.contents(of: $0, isCancelled: $1, onListing: $2)
         },
-        moveToTrash: @escaping MoveToTrash = { _ = try await MediaTrash().move(at: $0, access: $1) },
+        moveToTrash: @escaping MoveToTrash = ViewerController.defaultMoveToTrash,
         automaticallyRefresh: Bool = true
     ) {
         self.imageStore = imageStore

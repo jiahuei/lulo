@@ -90,6 +90,10 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
         collection.clicked = { [weak self] in self?.clickItem($0, modifiers: $1) }
         collection.selectedFiles = { [weak self] in self?.selectFiles(at: $0, preferred: $1) }
         scroll.documentView = collection
+        // Prepared tiles can enter or leave the viewport without a collection delegate callback.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateMovieAnimations(_:)),
+            name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -213,6 +217,7 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             collectionLayout.invalidateLayout()
             collection.layoutSubtreeIfNeeded()
             scrollSelectionIntoView()
+            updateMovieAnimations()
         }
     }
 
@@ -451,12 +456,13 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
 
     // A movie can be visible in both the grid and the poster. Share a single loop so they stay in sync.
     @objc func updateMovieAnimations(_ notification: Notification? = nil) {
+        if notification?.name == NSView.boundsDidChangeNotification, movieTiles.isEmpty { return }
         var wanted = Set<URL>()
         if animateVideoThumbnails, !isHidden, window?.isKeyWindow == true,
             window?.occlusionState.contains(.visible) == true,
             !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         {
-            wanted = Set(movieTiles.keys)
+            wanted = Set(movieTiles.compactMap { url, tile in tile.visibleRect.isEmpty ? nil : url })
             if !poster.isHidden, posterState == .thumbnail, let selectedURL,
                 MediaFormat.isMovie(selectedURL)
             {
@@ -572,11 +578,16 @@ final class GalleryView: NSView, NSCollectionViewDataSource, NSCollectionViewDel
             // Use the transformed thumbnail so folder discovery needn't open every movie to size Rows.
             let ratio = Double(size.width / size.height)
             self.movieAspectRatios[url] = ratio
+            // Register first so didEndDisplaying can remove the tile if it leaves the prepared area during layout.
+            self.movieTiles[url] = tile
             if self.collectionLayout.aspectRatios[indexPath.item] != ratio {
                 self.collectionLayout.aspectRatios[indexPath.item] = ratio
-                if self.presentation == .rows { self.collectionLayout.invalidateLayout() }
+                if self.presentation == .rows {
+                    // Reflow can change which movies are visible without moving the scroll view.
+                    self.collectionLayout.invalidateLayout()
+                    self.collection.layoutSubtreeIfNeeded()
+                }
             }
-            self.movieTiles[url] = tile
             self.updateMovieAnimations()
         }
     }
@@ -650,6 +661,25 @@ private final class GalleryCollectionView: NSCollectionView, NSMenuItemValidatio
     private var addsToSelection = false
     private var scrollTask: Task<Void, Never>?
     private let marquee = NSBox()
+
+    override func prepareContent(in rect: NSRect) {
+        // After a jump, the row above the viewport would queue its decodes before the visible rows.
+        // On the first small scroll the prepared rect can be empty even though tiles are already visible.
+        let viewport = visibleRect
+        guard
+            preparedContentRect.intersects(viewport)
+                || visibleItems().contains(where: { $0.view.frame.intersects(viewport) })
+        else {
+            super.prepareContent(in: rect)
+            return
+        }
+        let margin = (collectionViewLayout as? GalleryCollectionLayout)?.targetSize ?? 0
+        let nearby = viewport.insetBy(dx: 0, dy: -margin).intersection(bounds)
+        super.prepareContent(in: rect.union(nearby))
+        // Even cache hits need asynchronous validation. Reporting the extra rows as ready can
+        // delay AppKit's next request until a new row is already visible with blank tiles.
+        preparedContentRect = rect
+    }
 
     // With native multiple selection in both layouts, Shift-click selected just the two endpoints.
     // Even without a pasteboard writer, dragging from a tile selected only that tile. Track both here
@@ -760,6 +790,8 @@ private final class GalleryItem: NSCollectionViewItem {
     }
     override func loadView() {
         view = preview
+        // Without clipping, each tile's drawing area can span the entire scrolling viewport.
+        preview.clipsToBounds = true
         preview.imageScaling = .scaleProportionallyUpOrDown
         imageView = preview
         textField = filename
