@@ -31,6 +31,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     private let previous = CapsuleButton()
     private let next = CapsuleButton()
     private let trash = CapsuleButton()
+    private lazy var toolbarActions = NSStackView(views: [CapsuleView([browse, info, trash])])
     private let refresh = CapsuleButton()
     private let browsePopover = NSPopover()
     private let filterSummary = NSTextField(labelWithString: "")
@@ -1511,6 +1512,20 @@ extension ViewerController {
 
     func windowDidResize(_ notification: Notification) { updatePresentationControls() }
 
+    func windowDidUpdate(_ notification: Notification) {
+        guard let window, toolbarActions.window === window, !toolbarActions.bounds.isEmpty,
+            !window.styleMask.contains(.fullScreen)
+        else { return }
+        // AppKit's outer spacing varies. Measure the container after toolbar layout so the added
+        // padding moves the capsule without changing the margin we measure on the next update.
+        let frame = toolbarActions.convert(toolbarActions.bounds, to: nil)
+        let top = window.frame.height - frame.maxY
+        let right = window.frame.width - frame.maxX
+        guard top >= 0, right >= 0 else { return }
+        let inset = max(0, top - right)
+        if toolbarActions.edgeInsets.right != inset { toolbarActions.edgeInsets.right = inset }
+    }
+
     func windowDidEndSheet(_ notification: Notification) {
         // Completion handlers can run while attachedSheet still disables Refresh and file operations.
         updateStatus()
@@ -1572,8 +1587,9 @@ extension ViewerController: NSToolbarDelegate {
             // Hiding every child also collapses the gallery-only stack in the viewer.
             item.label = "Display"
         case "Actions":
-            views = [browse, info, trash]
+            item.view = toolbarActions
             item.label = "Sort and Filter, Metadata and Trash"
+            return item
         default: return nil
         }
         let capsule = CapsuleView(views)

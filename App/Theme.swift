@@ -37,10 +37,11 @@ enum Theme {
     /// An attributed string replaces a label's line-break mode, so single-line headings pass theirs explicitly.
     static func headline(
         _ text: String, size: CGFloat, weight: NSFont.Weight, tracking: CGFloat, color: NSColor = textPrimary,
-        lineBreak: NSLineBreakMode = .byWordWrapping
+        lineBreak: NSLineBreakMode = .byWordWrapping, alignment: NSTextAlignment = .natural
     ) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = lineBreak
+        paragraph.alignment = alignment
         return NSAttributedString(
             string: text,
             attributes: [

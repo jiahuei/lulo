@@ -36,7 +36,6 @@ final class ImageCanvas: NSView {
         progress.setAccessibilityLabel("Loading file")
         message.translatesAutoresizingMaskIntoConstraints = false
         addSubview(message)
-        // A left-aligned block, centred as a whole in the content area.
         NSLayoutConstraint.activate([
             message.centerXAnchor.constraint(equalTo: centerXAnchor),
             message.centerYAnchor.constraint(equalTo: centerYAnchor),

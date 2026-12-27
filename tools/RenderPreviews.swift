@@ -34,10 +34,14 @@ enum RenderPreviews {
         let viewer = ViewerController(automaticallyRefresh: false)
         viewer.showWindow(nil)
         guard let window = viewer.window else { throw PreviewError.missingWindow }
-        window.setContentSize(NSSize(width: 1000, height: 680))
         window.appearance = NSAppearance(named: .aqua)
-        settle()
-        try capture(window, to: output.appendingPathComponent("empty-light.png"))
+        for width in [720.0, 1200, 1000] {
+            window.setContentSize(NSSize(width: width, height: 680))
+            settle()
+            let name = width == 1000 ? "empty-light.png" : "empty-light-\(Int(width)).png"
+            try capture(window, to: output.appendingPathComponent(name))
+            try verifyWelcomeLayout(window)
+        }
 
         viewer.open(fixture)
         let deadline = Date().addingTimeInterval(15)
@@ -84,25 +88,14 @@ enum RenderPreviews {
         settle()
         guard let canvas = descendants(window.contentView!).compactMap({ $0 as? ImageCanvas }).first,
             canvas.image == nil,
-            let clear = descendants(canvas).compactMap({ $0 as? NSButton })
-                .first(where: { $0.title == "Clear Filters" && !$0.isHidden })
+            canvas.message.headline == "No files match the current filters.",
+            canvas.message.button.title == "Clear Filters"
         else {
             throw PreviewError.filterDidNotApply
         }
-        // Empty-state copy must use the available canvas width beside the metadata panel.
-        guard
-            let title = descendants(canvas).compactMap({ $0 as? NSTextField })
-                .first(where: { $0.stringValue == "No files match the current filters." }),
-            let textHeight = title.cell?.cellSize(
-                forBounds: NSRect(
-                    x: 0, y: 0, width: title.bounds.width, height: .greatestFiniteMagnitude)
-            ).height,
-            title.bounds.height + 1 >= textHeight,
-            canvas.bounds.contains(canvas.convert(title.bounds, from: title)),
-            canvas.bounds.contains(canvas.convert(clear.bounds, from: clear))
-        else { throw PreviewError.clippedCanvas }
         try capture(window, to: output.appendingPathComponent("filtered-empty-dark.png"))
-        clear.performClick(nil)
+        try verifyMessageLayout(canvas.message, wraps: true)
+        canvas.message.button.performClick(nil)
         let restoredDeadline = Date().addingTimeInterval(15)
         while canvas.image == nil && Date() < restoredDeadline { settle() }
         guard canvas.image != nil else { throw PreviewError.filterDidNotClear }
@@ -129,11 +122,51 @@ enum RenderPreviews {
         try verifyAutomaticRefresh()
         try verifyTrashAction(fixture: fixture, output: output)
         try verifyMovieScroll(fixture: fixture)
-        try verifyMoviePlayback(fixture: fixture)
+        try verifyMoviePlayback(fixture: fixture, output: output)
         try verifyMovieNavigation(fixture: fixture)
         try verifyCameraMovies()
         print("Rendered native viewer previews and verified real-photo arrow navigation.")
         window.close()
+    }
+
+    /// Ensures the toolbar margins match and the welcome text fits above a larger, centered Open button.
+    private static func verifyWelcomeLayout(_ window: NSWindow) throws {
+        guard let root = window.contentView,
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
+            let actions = window.toolbar?.visibleItems?.first(where: { $0.itemIdentifier.rawValue == "Actions" })?.view,
+            let capsule = descendants(actions).compactMap({ $0 as? CapsuleView }).first
+        else { throw PreviewError.clippedCanvas }
+        let frame = capsule.convert(capsule.bounds, to: nil)
+        let top = window.frame.height - frame.maxY
+        let right = window.frame.width - frame.maxX
+        guard top > 0, abs(top - right) <= 0.5 else { throw PreviewError.toolbarMargins(top: top, right: right) }
+
+        try verifyMessageLayout(canvas.message)
+    }
+
+    /// Ensures text and the 44-point action stay centered in the available viewer or Gallery space.
+    private static func verifyMessageLayout(_ message: MessageView, wraps: Bool = false, line: Int = #line) throws {
+        let fields = descendants(message).compactMap { $0 as? NSTextField }
+        guard let area = message.superview, !message.button.isHiddenOrHasHiddenAncestor,
+            let title = fields.first(where: { $0 !== message.detail }), !title.stringValue.isEmpty
+        else { throw PreviewError.messageLayout(line: line) }
+        let attributes = title.attributedStringValue.attributes(at: 0, effectiveRange: nil)
+        let button = area.convert(message.button.bounds, from: message.button)
+        guard (attributes[.paragraphStyle] as? NSParagraphStyle)?.alignment == .center,
+            message.detail.alignment == .center, button.height == 44,
+            abs(button.midX - area.bounds.midX) <= 0.5, area.bounds.contains(button)
+        else { throw PreviewError.messageLayout(line: line) }
+        let labels = message.detail.stringValue.isEmpty ? [title] : [title, message.detail]
+        for label in labels {
+            let frame = area.convert(label.bounds, from: label)
+            let singleLine = label.attributedStringValue.size()
+            let bounds = NSRect(x: 0, y: 0, width: frame.width, height: .greatestFiniteMagnitude)
+            guard !label.isHiddenOrHasHiddenAncestor, area.bounds.contains(frame),
+                abs(frame.midX - area.bounds.midX) <= 1,
+                let height = label.cell?.cellSize(forBounds: bounds).height, frame.height + 1 >= height,
+                wraps || (frame.width + 1 >= singleLine.width && frame.height < singleLine.height * 1.5)
+            else { throw PreviewError.messageLayout(line: line) }
+        }
     }
 
     /// Ensures both capture displays preserve the date in Los Angeles and Rows captions darken toward the bottom edge.
@@ -1055,6 +1088,8 @@ enum RenderPreviews {
                 !message.isHidden, message.headline == "No files match the current filters.",
                 message.button.title == "Clear Filters"
             else { throw PreviewError.galleryFailed(line: #line) }
+            try capture(window, to: output.appendingPathComponent("filtered-empty-\(layout.rawValue)-dark.png"))
+            try verifyMessageLayout(message)
         }
         clear.performClick(nil)
         try waitUntil { collection.numberOfItems(inSection: 0) == 81 }
@@ -1318,7 +1353,7 @@ enum RenderPreviews {
     }
 
     /// Ensures a lone movie keeps its position, navigation survives focus loss, and failed movies are recoverable.
-    private static func verifyMoviePlayback(fixture: URL) throws {
+    private static func verifyMoviePlayback(fixture: URL, output: URL) throws {
         let folder = try temporaryFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let movie = folder.appendingPathComponent("a.MOV")
@@ -1468,6 +1503,8 @@ enum RenderPreviews {
             viewer.nextItem()
             try waitUntil { !canvas.isLoading && canvas.message.headline == "Can’t play this movie." }
             guard view.player == nil, !viewer.canTrashCurrentMedia else { throw PreviewError.movieFailed(line: #line) }
+            try capture(window, to: output.appendingPathComponent("movie-error.png"))
+            try verifyMessageLayout(canvas.message)
             viewer.nextItem()
             viewer.nextItem()
             try waitUntil { canvas.image != nil && !canvas.isLoading }
@@ -2326,6 +2363,7 @@ enum RenderPreviews {
         try arrow(-1)
         try waitUntil("recoverable error") { !canvas.isLoading && canvas.image == nil }
         try capture(window, to: output.appendingPathComponent("error-dark.png"))
+        try verifyMessageLayout(canvas.message)
         guard
             descendants(canvas).compactMap({ $0 as? NSTextField }).contains(where: {
                 $0.stringValue == "Can’t open this file." && !$0.isHiddenOrHasHiddenAncestor
@@ -3094,6 +3132,8 @@ enum RenderPreviews {
                 let open = descendants(message).compactMap({ $0 as? NSButton }).first,
                 open.title == "Open File", open.isEnabled
             else { throw PreviewError.refreshFailed(line: #line) }
+            try capture(window, to: output.appendingPathComponent("empty-gallery-\(layout.rawValue)-dark.png"))
+            try verifyMessageLayout(message)
             let openMedia = gallery.openMedia
             var requestedOpen = false
             gallery.openMedia = { requestedOpen = true }
@@ -3113,7 +3153,9 @@ enum RenderPreviews {
         guard rating.isHidden else { throw PreviewError.refreshFailed(line: #line) }
         try FileManager.default.removeItem(at: third)
         refresh.performClick(nil)
-        try waitUntil { hasStatus("0 files") && hasStatus("No files remaining") }
+        try waitUntil { hasStatus("0 files") && canvas.message.headline == "No files remaining" }
+        try capture(window, to: output.appendingPathComponent("empty-viewer-dark.png"))
+        try verifyMessageLayout(canvas.message)
         print("Verified manual refresh, folder additions/deletions, thumbnail replacement, and viewer ratings.")
     }
 
@@ -3294,6 +3336,8 @@ enum RenderPreviews {
         case displayToggleFailed
         case smallImageFailed(mode: String, scale: Int, rect: CGRect)
         case missingWindow, imageDidNotLoad, captureFailed, clippedCanvas
+        case toolbarMargins(top: CGFloat, right: CGFloat)
+        case messageLayout(line: Int)
         case missingBrowseButton(line: Int)
         case missingPopover(line: Int)
         case missingFilterControls(line: Int)
