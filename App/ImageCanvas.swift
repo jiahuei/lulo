@@ -72,11 +72,11 @@ final class ImageCanvas: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func showMessage(
-        _ title: String, detail: String, actionTitle: String? = nil, isWelcome: Bool = false,
+        _ title: String, detail: String, actionTitle: String? = nil,
         action: (() -> Void)? = nil
     ) {
         hideLoading()
-        message.show(title, detail: detail, actionTitle: actionTitle, isWelcome: isWelcome, action: action)
+        message.show(title, detail: detail, actionTitle: actionTitle, action: action)
         message.isHidden = false
         setAccessibilityElement(false)
     }

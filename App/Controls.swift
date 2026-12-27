@@ -295,14 +295,12 @@ final class ProminentButton: NSButton {
     override var focusRingMaskBounds: NSRect { bounds }
 }
 
-/// The empty, error, and no-match message: a large headline, one supporting line, and one action.
+/// A centered headline with optional supporting text and an action in the viewer or Gallery.
 @MainActor
 final class MessageView: NSView {
     private let title = NSTextField(wrappingLabelWithString: "")
     let detail = NSTextField(wrappingLabelWithString: "")
     let button = ProminentButton(title: "", target: nil, action: nil)
-    private let stack = NSStackView()
-    private var isWelcome = false
     private var action: (() -> Void)?
 
     var headline: String { title.stringValue }
@@ -311,24 +309,22 @@ final class MessageView: NSView {
         super.init(frame: frame)
         detail.font = .systemFont(ofSize: 14)
         detail.textColor = Theme.textSecondary
+        detail.alignment = .center
         title.textColor = Theme.textPrimary
+        button.controlSize = .large
         button.target = self
         button.action = #selector(performAction)
+        let stack = NSStackView(views: [title, detail, button])
         stack.orientation = .vertical
+        stack.alignment = .centerX
         stack.spacing = 8
-        for view in [title, detail, button] { stack.addArrangedSubview(view) }
         stack.setCustomSpacing(22, after: detail)
         pin(stack, in: self)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(
-        _ headline: String, detail: String, actionTitle: String?, isWelcome: Bool = false, action: (() -> Void)?
-    ) {
-        self.isWelcome = isWelcome
-        stack.alignment = isWelcome ? .centerX : .leading
-        button.controlSize = isWelcome ? .large : .regular
+    func show(_ headline: String, detail: String, actionTitle: String?, action: (() -> Void)?) {
         title.stringValue = headline
         self.detail.stringValue = detail
         self.detail.isHidden = detail.isEmpty
@@ -338,14 +334,15 @@ final class MessageView: NSView {
         updateHeadlineSize()
     }
 
-    /// Let the welcome text use the whole canvas while keeping longer errors and filter summaries readable.
+    /// Measure the canvas beside the metadata panel so the text wraps within the visible area.
     func updateHeadlineSize() {
         let available = superview?.bounds.width ?? 0
         let width = max(200, available - 64)
-        title.preferredMaxLayoutWidth = isWelcome ? width : min(width, 520)
-        detail.preferredMaxLayoutWidth = isWelcome ? width : min(width, 420)
+        title.preferredMaxLayoutWidth = width
+        detail.preferredMaxLayoutWidth = width
         let size = min(48, max(34, available * 0.04))
-        title.attributedStringValue = Theme.headline(title.stringValue, size: size, weight: .bold, tracking: -0.03)
+        title.attributedStringValue = Theme.headline(
+            title.stringValue, size: size, weight: .bold, tracking: -0.03, alignment: .center)
     }
 
     @objc private func performAction() { action?() }

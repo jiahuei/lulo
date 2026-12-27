@@ -310,7 +310,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         canvas.showMessage(
             "Open an image, movie or folder.",
             detail: "View JPEG/JPG, PNG, HEIF/HEIC, BMP, JPEG XL, WebP, MOV, and MP4 files.",
-            actionTitle: "Open…", isWelcome: true, action: { [weak self] in self?.openPanel() })
+            actionTitle: "Open…", action: { [weak self] in self?.openPanel() })
         updateStatus(focusViewer: true)
     }
 
