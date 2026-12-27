@@ -258,9 +258,8 @@ final class PanelView: NSView {
 @MainActor
 final class ProminentButton: NSButton {
     private var text: NSAttributedString {
-        NSAttributedString(
-            string: title,
-            attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Theme.onText])
+        let font = NSFont.systemFont(ofSize: controlSize == .large ? 16 : 13, weight: .semibold)
+        return NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: Theme.onText])
     }
 
     convenience init(title: String, target: AnyObject?, action: Selector?) {
@@ -275,7 +274,10 @@ final class ProminentButton: NSButton {
 
     override var title: String { didSet { invalidateIntrinsicContentSize() } }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: ceil(text.size().width) + 32, height: 34) }
+    override var intrinsicContentSize: NSSize {
+        let large = controlSize == .large
+        return NSSize(width: ceil(text.size().width) + (large ? 56 : 32), height: large ? 44 : 34)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let shape = NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11)
@@ -300,6 +302,7 @@ final class MessageView: NSView {
     let detail = NSTextField(wrappingLabelWithString: "")
     let button = ProminentButton(title: "", target: nil, action: nil)
     private let stack = NSStackView()
+    private var isWelcome = false
     private var action: (() -> Void)?
 
     var headline: String { title.stringValue }
@@ -312,24 +315,20 @@ final class MessageView: NSView {
         button.target = self
         button.action = #selector(performAction)
         stack.orientation = .vertical
-        stack.alignment = .leading
         stack.spacing = 8
         for view in [title, detail, button] { stack.addArrangedSubview(view) }
         stack.setCustomSpacing(22, after: detail)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            widthAnchor.constraint(lessThanOrEqualToConstant: 520),
-        ])
+        pin(stack, in: self)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func show(_ headline: String, detail: String, actionTitle: String?, action: (() -> Void)?) {
+    func show(
+        _ headline: String, detail: String, actionTitle: String?, isWelcome: Bool = false, action: (() -> Void)?
+    ) {
+        self.isWelcome = isWelcome
+        stack.alignment = isWelcome ? .centerX : .leading
+        button.controlSize = isWelcome ? .large : .regular
         title.stringValue = headline
         self.detail.stringValue = detail
         self.detail.isHidden = detail.isEmpty
@@ -339,13 +338,12 @@ final class MessageView: NSView {
         updateHeadlineSize()
     }
 
-    /// The headline scales with the available width between 34 and 48 points. The block takes its text's width,
-    /// wrapping at 520 points (or the available width), so it can be centred while its lines stay left-aligned.
+    /// Let the welcome text use the whole canvas while keeping longer errors and filter summaries readable.
     func updateHeadlineSize() {
         let available = superview?.bounds.width ?? 0
-        let width = max(200, min(520, available - 64))
-        title.preferredMaxLayoutWidth = width
-        detail.preferredMaxLayoutWidth = min(width, 420)
+        let width = max(200, available - 64)
+        title.preferredMaxLayoutWidth = isWelcome ? width : min(width, 520)
+        detail.preferredMaxLayoutWidth = isWelcome ? width : min(width, 420)
         let size = min(48, max(34, available * 0.04))
         title.attributedStringValue = Theme.headline(title.stringValue, size: size, weight: .bold, tracking: -0.03)
     }

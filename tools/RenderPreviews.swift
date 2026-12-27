@@ -34,10 +34,14 @@ enum RenderPreviews {
         let viewer = ViewerController(automaticallyRefresh: false)
         viewer.showWindow(nil)
         guard let window = viewer.window else { throw PreviewError.missingWindow }
-        window.setContentSize(NSSize(width: 1000, height: 680))
         window.appearance = NSAppearance(named: .aqua)
-        settle()
-        try capture(window, to: output.appendingPathComponent("empty-light.png"))
+        for width in [720.0, 1200, 1000] {
+            window.setContentSize(NSSize(width: width, height: 680))
+            settle()
+            let name = width == 1000 ? "empty-light.png" : "empty-light-\(Int(width)).png"
+            try capture(window, to: output.appendingPathComponent(name))
+            try verifyWelcomeLayout(window)
+        }
 
         viewer.open(fixture)
         let deadline = Date().addingTimeInterval(15)
@@ -99,6 +103,7 @@ enum RenderPreviews {
             ).height,
             title.bounds.height + 1 >= textHeight,
             canvas.bounds.contains(canvas.convert(title.bounds, from: title)),
+            clear.bounds.height == 34,
             canvas.bounds.contains(canvas.convert(clear.bounds, from: clear))
         else { throw PreviewError.clippedCanvas }
         try capture(window, to: output.appendingPathComponent("filtered-empty-dark.png"))
@@ -134,6 +139,33 @@ enum RenderPreviews {
         try verifyCameraMovies()
         print("Rendered native viewer previews and verified real-photo arrow navigation.")
         window.close()
+    }
+
+    /// Ensures the toolbar margins match and the welcome text fits above a larger, centered Open button.
+    private static func verifyWelcomeLayout(_ window: NSWindow) throws {
+        guard let root = window.contentView,
+            let canvas = descendants(root).compactMap({ $0 as? ImageCanvas }).first,
+            let actions = window.toolbar?.visibleItems?.first(where: { $0.itemIdentifier.rawValue == "Actions" })?.view,
+            let capsule = descendants(actions).compactMap({ $0 as? CapsuleView }).first
+        else { throw PreviewError.clippedCanvas }
+        let frame = capsule.convert(capsule.bounds, to: nil)
+        let top = window.frame.height - frame.maxY
+        let right = window.frame.width - frame.maxX
+        guard top > 0, abs(top - right) <= 0.5 else { throw PreviewError.toolbarMargins(top: top, right: right) }
+
+        let message = canvas.message
+        let labels = descendants(message).compactMap { $0 as? NSTextField }
+        let button = canvas.convert(message.button.bounds, from: message.button)
+        guard labels.count == 2, !message.button.isHiddenOrHasHiddenAncestor, button.height == 44,
+            abs(button.midX - canvas.bounds.midX) <= 0.5, canvas.bounds.contains(button)
+        else { throw PreviewError.clippedCanvas }
+        for label in labels {
+            let line = label.attributedStringValue.size()
+            guard !label.isHiddenOrHasHiddenAncestor, label.bounds.width + 1 >= line.width,
+                label.bounds.height < line.height * 1.5,
+                canvas.bounds.contains(canvas.convert(label.bounds, from: label))
+            else { throw PreviewError.clippedCanvas }
+        }
     }
 
     /// Ensures both capture displays preserve the date in Los Angeles and Rows captions darken toward the bottom edge.
@@ -3294,6 +3326,7 @@ enum RenderPreviews {
         case displayToggleFailed
         case smallImageFailed(mode: String, scale: Int, rect: CGRect)
         case missingWindow, imageDidNotLoad, captureFailed, clippedCanvas
+        case toolbarMargins(top: CGFloat, right: CGFloat)
         case missingBrowseButton(line: Int)
         case missingPopover(line: Int)
         case missingFilterControls(line: Int)

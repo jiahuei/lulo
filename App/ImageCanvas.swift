@@ -36,7 +36,6 @@ final class ImageCanvas: NSView {
         progress.setAccessibilityLabel("Loading file")
         message.translatesAutoresizingMaskIntoConstraints = false
         addSubview(message)
-        // A left-aligned block, centred as a whole in the content area.
         NSLayoutConstraint.activate([
             message.centerXAnchor.constraint(equalTo: centerXAnchor),
             message.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -73,11 +72,11 @@ final class ImageCanvas: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func showMessage(
-        _ title: String, detail: String, actionTitle: String? = nil,
+        _ title: String, detail: String, actionTitle: String? = nil, isWelcome: Bool = false,
         action: (() -> Void)? = nil
     ) {
         hideLoading()
-        message.show(title, detail: detail, actionTitle: actionTitle, action: action)
+        message.show(title, detail: detail, actionTitle: actionTitle, isWelcome: isWelcome, action: action)
         message.isHidden = false
         setAccessibilityElement(false)
     }
