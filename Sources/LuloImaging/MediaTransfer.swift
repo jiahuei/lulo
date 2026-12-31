@@ -11,6 +11,13 @@ public actor MediaTransfer {
         public fileprivate(set) var failures: [String] = []
 
         public var files: [URL] { groups.flatMap { $0 } }
+
+        /// Narrow the original plan without discovering new files after confirmation.
+        public func limited(to confirmed: Set<URL>) -> Batch {
+            var batch = self
+            batch.groups = groups.map { $0.filter(confirmed.contains) }.filter { !$0.isEmpty }
+            return batch
+        }
     }
 
     public struct Result: Sendable {
