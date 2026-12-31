@@ -19,16 +19,17 @@ public enum MediaLoadError: LocalizedError {
 public enum MediaLoader {
     public static func validateFormat(_ url: URL) throws -> MediaFormat {
         if let format = MediaFormat(url: url) { return format }
+        if isRawImage(url) { throw MediaLoadError.raw }
+        throw MediaLoadError.unsupported
+    }
+
+    static func isRawImage(_ url: URL) -> Bool {
         let rawExtensions = [
             "raw", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "rwl", "3fr",
             "fff", "iiq", "kdc", "dcr", "mos", "mrw", "x3f", "srw",
         ]
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) == true
-            || rawExtensions.contains(url.pathExtension.lowercased())
-        {
-            throw MediaLoadError.raw
-        }
-        throw MediaLoadError.unsupported
+        return rawExtensions.contains(url.pathExtension.lowercased())
+            || UTType(filenameExtension: url.pathExtension)?.conforms(to: .rawImage) == true
     }
 
     static func requireRegularFile(_ url: URL) throws {
