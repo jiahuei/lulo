@@ -457,11 +457,19 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
         return FileAccess(url: url)
     }
 
+    private func transferSubject(_ files: [URL], selection: Set<URL>) -> String {
+        if files.count == 1 { return "“\(files[0].lastPathComponent)”" }
+        let companions = files.filter { !selection.contains($0) }.count
+        let count = "\(files.count) files"
+        guard companions > 0 else { return count }
+        return "\(count) (\(companions) \(companions == 1 ? "companion" : "companions"))"
+    }
+
     private func confirmDeletion(_ files: [URL], subject: String, in window: NSWindow) async -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Move \(subject) to the Trash?"
-        alert.informativeText = "You can put these files back from the Trash in Finder."
+        alert.informativeText = "You can restore files from the Trash in Finder."
         let list = NSTextView.scrollableTextView()
         list.frame.size = NSSize(width: 320, height: min(132, CGFloat(files.count) * 18 + 12))
         if let names = list.documentView as? NSTextView {
@@ -503,12 +511,8 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 await self.showTransferFailures(batch.failures, in: window)
                 return
             }
-            let companions = planned.filter { !selection.contains($0) }.count
             let count = "\(planned.count) \(planned.count == 1 ? "file" : "files")"
-            let subject =
-                companions == 0
-                ? (planned.count == 1 ? "“\(planned[0].lastPathComponent)”" : count)
-                : "\(count) (\(companions) \(companions == 1 ? "companion" : "companions"))"
+            let subject = self.transferSubject(planned, selection: selection)
             self.transferStatus = count
             self.updateStatus()
             var target = destination
@@ -553,7 +557,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
     }
 
     var canTrashCurrentMedia: Bool {
-        !galleryVisible && session.selectedURL != nil && canvas.image != nil && !canvas.isLoading && canRefresh
+        imageControlsEnabled && session.selectedURL != nil && canvas.image != nil && !canvas.isLoading && canRefresh
             && window?.isVisible == true
     }
 
@@ -562,55 +566,55 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
             let access = FileAccess.forMedia(at: url, file: fileAccess, folder: folderAccess)
         else { return }
         let generation = session.generation
-        let alert = NSAlert()
-        alert.messageText = "Move “\(url.lastPathComponent)” to the Trash?"
-        alert.informativeText = "You can put it back from the Trash in Finder."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Move to Trash")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            defer { self.updateStatus() }
-            guard response == .alertSecondButtonReturn,
-                self.session.generation == generation, self.session.selectedURL == url
-            else { return }
-            self.trashMedia(at: url, access: access, generation: generation)
-        }
-    }
-
-    private func trashMedia(at url: URL, access: FileAccess, generation: Int) {
         trashInProgress = true
-        prefetchTask?.cancel()
         updateStatus()
-        let move = moveToTrash
-        Task { [weak self] in
-            let result: Result<Void, Error>
-            do {
-                try await move(url, access)
-                result = .success(())
-            } catch {
-                result = .failure(error)
+        Task { [weak self, folderAccess, mediaTransfer, moveToTrash] in
+            // A grant for a single image never authorizes a search for siblings.
+            let batch: MediaTransfer.Batch?
+            if let folderAccess {
+                batch = await mediaTransfer.prepare([url], from: folderAccess)
+            } else {
+                batch = nil
             }
             guard let self else { return }
-            self.trashInProgress = false
-            guard self.session.generation == generation else {
+            defer {
+                self.trashInProgress = false
                 self.updateStatus()
+            }
+            @MainActor
+            func imageIsCurrent() -> Bool {
+                self.session.generation == generation && self.session.selectedURL == url && window.isVisible
+                    && self.imageControlsEnabled && self.canvas.image != nil && !self.canvas.isLoading
+            }
+            guard imageIsCurrent(), window.attachedSheet == nil else { return }
+            if let batch, !batch.failures.isEmpty {
+                await self.showTransferFailures(batch.failures, in: window)
                 return
             }
-            switch result {
-            case .success:
-                if self.folderAccess == nil { self.changeMonitor = nil }
-                if self.session.selectedURL == url { self.canvas.image = nil }
-                self.removeFiles([url])
-            case .failure(let error):
-                let alert = NSAlert()
-                alert.messageText = "Could not move “\(url.lastPathComponent)” to Trash"
-                alert.informativeText = error.localizedDescription
-                if let window = self.window {
-                    alert.beginSheetModal(for: window) { [weak self] _ in self?.updateStatus() }
+            let files = batch?.files ?? [url]
+            let subject = self.transferSubject(files, selection: [url])
+            guard await self.confirmDeletion(files, subject: subject, in: window), imageIsCurrent() else { return }
+            self.prefetchTask?.cancel()
+            let failures: [String]
+            if let batch, files.count > 1 {
+                let result = await mediaTransfer.perform(.trash, batch: batch)
+                failures = result.failures
+            } else {
+                do {
+                    try await moveToTrash(url, access)
+                    failures = []
+                } catch {
+                    failures = ["\(url.lastPathComponent) — \(error.localizedDescription)"]
                 }
             }
-            self.updateStatus()
+            guard self.session.generation == generation else { return }
+            guard failures.isEmpty else {
+                await self.showTransferFailures(failures, in: window)
+                return
+            }
+            if self.folderAccess == nil { self.changeMonitor = nil }
+            if self.session.selectedURL == url { self.canvas.image = nil }
+            self.removeFiles([url])
         }
     }
 
