@@ -920,6 +920,16 @@ enum RenderPreviews {
         func key(_ code: UInt16) throws {
             collection.keyDown(with: try keyEvent(code, in: window))
         }
+        /// Ensures Open keeps its folder icon while the Gallery button shows the view it will open.
+        func verifyFileButtons(_ label: String, symbol: String, line: Int = #line) throws {
+            guard let open = toolbarControl(window, "Open image, movie or folder") as? CapsuleButton,
+                let toggle = toolbarControl(window, "Gallery") as? CapsuleButton,
+                let folderIcon = Theme.symbol("folder")?.tiffRepresentation,
+                let viewIcon = Theme.symbol(symbol)?.tiffRepresentation,
+                open.glyph?.tiffRepresentation == folderIcon, toggle.glyph?.tiffRepresentation == viewIcon,
+                toggle.toolTip == label, toggle.accessibilityLabel() == label
+            else { throw PreviewError.galleryFailed(line: line) }
+        }
         /// Ensures loaded and reused cells announce their own rating, including zero and missing ratings.
         func thumbnailsReady() -> Bool {
             let items = collection.visibleItems().filter { $0.textField?.stringValue != "broken.jpg" }
@@ -935,6 +945,7 @@ enum RenderPreviews {
         }
         viewer.open(urls[0])
         try waitForSingleFile(in: window) { !canvas.isLoading && canvas.image != nil }
+        try verifyFileButtons("Show gallery", symbol: "square.grid.2x2")
         canvas.resetZoom(to: .actualSize)
         viewer.toggleGallery()
         guard gallery.isHidden, collection.numberOfItems(inSection: 0) == 0, canvas.zoom.mode == .actualSize else {
@@ -952,6 +963,7 @@ enum RenderPreviews {
         try FileManager.default.copyItem(at: fixture, to: urls[urls.count - 1])
         viewer.refreshMedia()
         viewer.toggleGallery()
+        try verifyFileButtons("Return to viewer", symbol: "photo")
         guard viewer.selectedGalleryLayout == .preview, layouts.selectedIndex == 0,
             layouts.buttons.map({ $0.accessibilityLabel() }) == ["Preview (⌘2)", "Rows (⌘1)"]
         else { throw PreviewError.galleryFailed(line: #line) }
@@ -1005,6 +1017,7 @@ enum RenderPreviews {
         }
         try key(36)
         try waitUntil { gallery.isHidden && viewer.canTrashCurrentMedia && window.title == "photo2.png" }
+        try verifyFileButtons("Show gallery", symbol: "square.grid.2x2")
         guard display.isEnabled, display.selectedIndex == 0, canvas.zoom.mode == .fit, canvas.zoom.scale == nil else {
             throw PreviewError.displayToggleFailed
         }

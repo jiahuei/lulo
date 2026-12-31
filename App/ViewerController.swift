@@ -1329,6 +1329,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
 
     private func setGalleryVisible(_ visible: Bool) {
         galleryVisible = visible
+        galleryButton.glyph = Theme.symbol(visible ? "photo" : "square.grid.2x2")
         galleryButton.setLabel(visible ? "Return to viewer" : "Show gallery")
         if visible {
             movie.stop()
@@ -1547,7 +1548,7 @@ extension ViewerController: NSToolbarDelegate {
         switch identifier.rawValue {
         case "Files":
             let open = CapsuleButton()
-            configureButton(open, title: "Open image, movie or folder", symbol: "photo", action: #selector(openPanel))
+            configureButton(open, title: "Open image, movie or folder", symbol: "folder", action: #selector(openPanel))
             views = [galleryButton, open, refresh]
             item.label = "Gallery, Open and Refresh"
         case "Navigation":
