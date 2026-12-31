@@ -1,6 +1,6 @@
 import Foundation
 
-/// Groups selected Gallery files with their companions in the authorized source folder.
+/// Groups selected media with their companions in the authorized source folder.
 public actor MediaTransfer {
     public enum Action: Sendable { case copy, move, trash }
 
@@ -19,7 +19,7 @@ public actor MediaTransfer {
     }
 
     private static let sidecars: Set<String> = [
-        "xmp", "aae", "pp3", "dop", "cos", "on1", "thm", "lrv", "srt",
+        "xmp", "aae", "pp3", "dop", "cos", "on1", "thm", "srt",
     ]
 
     private let trashItem: @Sendable (URL) throws -> Void
@@ -85,7 +85,7 @@ public actor MediaTransfer {
             return batch
         }
         for stem in order {
-            // Process companions first so a failed companion leaves the Gallery selection available for retry.
+            // Process companions first so a failed companion leaves the selection available for retry.
             let related = companions[stem, default: []].sorted { $0.lastPathComponent < $1.lastPathComponent }
             batch.groups.append(related + selected[stem, default: []])
         }
