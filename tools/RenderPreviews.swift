@@ -611,7 +611,7 @@ enum RenderPreviews {
         try waitUntil(line: line) { window.attachedSheet == nil }
     }
 
-    /// Ensures gestures use the filtered file order in both layouts and only shortlisted files transfer.
+    /// Ensures both layouts transfer the filtered selection and Trash only the confirmed files and companions.
     private static func verifyGalleryTransfers(output: URL) throws {
         Preferences().save(to: .standard)
         let folder = try temporaryFolder()
@@ -629,7 +629,12 @@ enum RenderPreviews {
             try makeFixture(at: folder.appendingPathComponent(name), rating: rating)
             if rating >= 3 { matches.insert(name) }
         }
-        let viewer = ViewerController(automaticallyRefresh: false)
+        let discarded = try temporaryFolder()
+        defer { try? manager.removeItem(at: discarded) }
+        let transfer = MediaTransfer { file in
+            try FileManager.default.moveItem(at: file, to: discarded.appendingPathComponent(file.lastPathComponent))
+        }
+        let viewer = ViewerController(mediaTransfer: transfer, automaticallyRefresh: false)
         guard let window = viewer.window, let root = window.contentView,
             let gallery = descendants(root).compactMap({ $0 as? GalleryView }).first,
             let collection = descendants(gallery).compactMap({ $0 as? NSCollectionView }).first
@@ -654,7 +659,8 @@ enum RenderPreviews {
         }
         let footer = descendants(root).compactMap { $0 as? NSButton }
         guard let copy = footer.first(where: { $0.title == "Copy to…" }),
-            let move = footer.first(where: { $0.title == "Move to…" })
+            let move = footer.first(where: { $0.title == "Move to…" }),
+            let delete = footer.first(where: { $0.title == "Delete selected" })
         else { throw PreviewError.galleryFailed(line: #line) }
 
         for mode in [GalleryLayout.preview, .rows] {
@@ -698,7 +704,7 @@ enum RenderPreviews {
         viewer.showPreview()
         guard selected() == [2, 3, 4] else { throw PreviewError.galleryFailed(line: #line) }
         try sendMouseGesture(to: collection, at: center(0))
-        guard !viewer.canTransferSelection, !copy.isEnabled, !move.isEnabled else {
+        guard !viewer.canTransferSelection, !copy.isEnabled, !move.isEnabled, !delete.isEnabled else {
             throw PreviewError.galleryFailed(line: #line)
         }
         // Use the production Edit menu so Command-A must reach the focused collection through AppKit.
@@ -762,7 +768,40 @@ enum RenderPreviews {
                 "Copies", "Moves", "photo1.png", "photo5.png",
             ]
         else { throw PreviewError.galleryFailed(line: #line) }
-        print("Verified gallery gestures, Command-A, cancellation, copies, partial moves, retry and wraparound.")
+
+        // Reopen without filters. Preview and Rows must confirm the same set, including non-viewable files.
+        let names: Set<String> = ["photo1.png", "photo1.RAF", "photo1.xmp", "photo5.png"]
+        for name in ["photo1.RAF", "photo1.xmp"] {
+            try Data([1]).write(to: folder.appendingPathComponent(name))
+        }
+        viewer.open(folder)
+        window.setContentSize(NSSize(width: 720, height: 640))
+        try waitForGallery { collection.numberOfItems(inSection: 0) == 4 && !galleryReadsDetails(gallery) }
+        collection.selectAll(nil)
+        try waitUntil { selected() == [2, 3] && delete.isEnabled }
+        try capture(window, to: output.appendingPathComponent("delete-selected.png"))
+        for confirm in [false, true] {
+            if confirm { viewer.showRows() }
+            delete.performClick(nil)
+            try waitUntil { window.attachedSheet != nil }
+            guard let sheet = window.attachedSheet?.contentView, !delete.isEnabled,
+                descendants(sheet).compactMap({ $0 as? NSTextView }).contains(where: {
+                    Set($0.string.components(separatedBy: "\n")) == names
+                })
+            else { throw PreviewError.galleryFailed(line: #line) }
+            try clickSheetButton(in: window, confirm ? "Move to Trash" : "Cancel")
+            if !confirm {
+                try waitUntil { delete.isEnabled }
+                guard selected() == [2, 3], try manager.contentsOfDirectory(atPath: discarded.path).isEmpty else {
+                    throw PreviewError.galleryFailed(line: #line)
+                }
+            }
+        }
+        try waitUntil { viewer.canRefresh && collection.numberOfItems(inSection: 0) == 2 }
+        guard !delete.isEnabled, try Set(manager.contentsOfDirectory(atPath: discarded.path)) == names,
+            try Set(manager.contentsOfDirectory(atPath: folder.path)) == ["Copies", "Moves"]
+        else { throw PreviewError.galleryFailed(line: #line) }
+        print("Verified Gallery selection, copies, partial moves, retry and confirmed Trash with companions.")
     }
 
     /// Ensures returning to a completed listing skips prefetch, while repairing an offscreen file reloads it.
