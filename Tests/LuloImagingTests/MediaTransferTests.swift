@@ -81,8 +81,12 @@ func galleryCompanions(_ action: MediaTransfer.Action) async throws {
     let destination = root.appendingPathComponent("Output", isDirectory: true)
     try manager.createDirectory(at: destination, withIntermediateDirectories: false)
     let selected = ["IMG.1.JPG", "IMG.1.png", "clip.MOV", "DSC.jpg"]
-    let companions = ["IMG.1.RAF", "IMG.1.XmP", "IMG.1.JPG.pp3", "IMG.1.RAF.xmp", "clip.thm", "DSC.NEF", "DSC.AAE"]
-    let skipped = ["IMG.10.RAF", "IMG.1.txt", "IMG.1.MOV", "IMG.1.MOV.xmp", "clip.jpg", "elsewhere.xmp", ".DSC.xmp"]
+    let companions = [
+        "IMG.1.RAF", "IMG.1.XmP", "IMG.1.JPG.pp3", "IMG.1.RAF.xmp", "clip.thm", "DSC.NEF", "DSC.AAE", "DSC.NEF.dop",
+    ]
+    let skipped = [
+        "IMG.10.RAF", "IMG.1.txt", "IMG.1.MOV", "IMG.1.MOV.xmp", "clip.jpg", "clip.lrv", "elsewhere.xmp", ".DSC.xmp",
+    ]
     for name in selected + companions + skipped {
         try Data(name.utf8).write(to: root.appendingPathComponent(name))
     }
