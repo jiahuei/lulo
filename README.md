@@ -15,10 +15,11 @@ Built with native macOS controls, Lulo keeps your images front and center. No ed
 - **Inspect embedded metadata**, including camera settings, capture dates, and location when available.
 - **Sort** by name, capture time, star rating, or file type, and **filter** by rating and file type.
 - **Copy or move a shortlist** in Gallery. In Sort & Filter, check 3 Stars, 4 Stars and 5 Stars for three stars or higher. Once Gallery finishes reading details, press Command-A to select all matching files, drag a box, or use Shift-click or Shift-arrow to select a range. Choose **Copy to…** or **Move to…** and pick a destination folder.
-- **Move unwanted images to Trash** with a confirmation and Command-Delete.
+- **Keep companions together.** Gallery includes same-name camera RAW files and [recognized sidecars](docs/PRODUCT.md#selecting-and-transferring-gallery-files) such as XMP when you copy, move or trash files.
+- **Move files to Trash.** In Gallery, click **Delete selected** beside **Move to…** and review the filenames before confirming. In the viewer, Command-Delete moves only the displayed image to Trash.
 - **Keep your sorting preferences** between launches. Viewing starts in Fit to Window; navigation preserves the selected fit/100% mode and relative viewing position.
 
-Requires **macOS 14 or later**. Supports Apple Silicon and Intel Macs. RAW images are not supported.
+Requires **macOS 14 or later**. Supports Apple Silicon and Intel Macs. Lulo can transfer RAW companions but cannot display RAW images.
 
 ## Take a look
 
