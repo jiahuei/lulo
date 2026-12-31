@@ -492,6 +492,7 @@ final class ViewerController: NSWindowController, NSWindowDelegate {
                 self.transferStatus = nil
                 self.updateStatus()
             }
+            @MainActor
             func selectionIsCurrent() -> Bool {
                 self.session.generation == generation && self.hasTransferableSelection
                     && self.session.selectedURLs == selection && window.isVisible
