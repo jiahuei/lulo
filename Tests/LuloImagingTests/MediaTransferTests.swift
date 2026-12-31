@@ -71,3 +71,95 @@ func transferRejectsInvalidSources(_ action: MediaTransfer.Action) async throws 
     #expect(try manager.contentsOfDirectory(atPath: destination.path).isEmpty)
     for file in files.dropLast() { #expect(manager.fileExists(atPath: file.path)) }
 }
+
+/// Ensures shared RAW files and sidecars follow the selection once, even with dots in the base name.
+@Test(arguments: [MediaTransfer.Action.copy, .move, .trash])
+func galleryCompanions(_ action: MediaTransfer.Action) async throws {
+    let root = try temporaryTestFolder()
+    let manager = FileManager.default
+    defer { try? manager.removeItem(at: root) }
+    let destination = root.appendingPathComponent("Output", isDirectory: true)
+    try manager.createDirectory(at: destination, withIntermediateDirectories: false)
+    let selected = ["IMG.1.JPG", "IMG.1.png", "clip.MOV", "DSC.jpg"]
+    let companions = ["IMG.1.RAF", "IMG.1.XmP", "IMG.1.JPG.pp3", "IMG.1.RAF.xmp", "clip.thm", "DSC.NEF", "DSC.AAE"]
+    let skipped = ["IMG.10.RAF", "IMG.1.txt", "IMG.1.MOV", "IMG.1.MOV.xmp", "clip.jpg", "elsewhere.xmp", ".DSC.xmp"]
+    for name in selected + companions + skipped {
+        try Data(name.utf8).write(to: root.appendingPathComponent(name))
+    }
+    let link = root.appendingPathComponent("DSC.xmp")
+    try manager.createSymbolicLink(at: link, withDestinationURL: root.appendingPathComponent("elsewhere.xmp"))
+    let directory = root.appendingPathComponent("DSC.RAF", isDirectory: true)
+    try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+    let transfer = MediaTransfer { url in
+        try FileManager.default.moveItem(at: url, to: destination.appendingPathComponent(url.lastPathComponent))
+    }
+    let files = selected.map { root.appendingPathComponent($0) }
+    let batch = await transfer.prepare(files + [files[0]], from: FileAccess(url: root))
+    #expect(batch.files.count == selected.count + companions.count)
+    #expect(Set(batch.files.map(\.lastPathComponent)) == Set(selected + companions))
+    // A file created while the confirmation sheet is open was never confirmed.
+    let late = root.appendingPathComponent("DSC.dng")
+    try Data([42]).write(to: late)
+    let target = action == .trash ? nil : FileAccess(url: destination)
+    let result = await transfer.perform(action, batch: batch, to: target)
+    #expect(result.failures.isEmpty)
+    #expect(result.completed == Set(batch.files))
+    #expect(try Set(manager.contentsOfDirectory(atPath: destination.path)) == Set(selected + companions))
+    for name in selected + companions {
+        #expect(try Data(contentsOf: destination.appendingPathComponent(name)) == Data(name.utf8))
+        #expect(manager.fileExists(atPath: root.appendingPathComponent(name).path) == (action == .copy))
+    }
+    for name in skipped {
+        #expect(try Data(contentsOf: root.appendingPathComponent(name)) == Data(name.utf8))
+    }
+    #expect(try Data(contentsOf: late) == Data([42]))
+    #expect(manager.fileExists(atPath: directory.path))
+    #expect(try manager.destinationOfSymbolicLink(atPath: link.path).hasSuffix("elsewhere.xmp"))
+}
+
+/// Ensures a collision on any member leaves the whole set at the source while other sets still transfer.
+@Test(arguments: [MediaTransfer.Action.copy, .move], ["a.jpg", "a.RAF", "a.xmp"])
+func companionConflict(_ action: MediaTransfer.Action, conflict: String) async throws {
+    let folder = try temporaryTestFolder()
+    let manager = FileManager.default
+    defer { try? manager.removeItem(at: folder) }
+    let target = folder.appendingPathComponent("Target", isDirectory: true)
+    try manager.createDirectory(at: target, withIntermediateDirectories: false)
+    let names = ["a.jpg", "a.RAF", "a.xmp"]
+    for name in names + ["b.jpg", "b.dng"] {
+        try Data([1]).write(to: folder.appendingPathComponent(name))
+    }
+    let existing = target.appendingPathComponent(conflict)
+    try Data([2]).write(to: existing)
+    let files = ["a.jpg", "b.jpg"].map { folder.appendingPathComponent($0) }
+    let result = await MediaTransfer().perform(
+        action, files: files, from: FileAccess(url: folder), to: FileAccess(url: target))
+    #expect(result.failures.count == 1)
+    #expect(result.failures.first?.contains(conflict) == true)
+    #expect(try Set(manager.contentsOfDirectory(atPath: target.path)) == [conflict, "b.jpg", "b.dng"])
+    #expect(try Data(contentsOf: existing) == Data([2]))
+    for name in names {
+        #expect(try Data(contentsOf: folder.appendingPathComponent(name)) == Data([1]))
+    }
+}
+
+/// Ensures a replaced companion cannot redirect a confirmed deletion or remove its selected image.
+@Test
+func changedCompanionBeforeTrash() async throws {
+    let root = try temporaryTestFolder()
+    let manager = FileManager.default
+    defer { try? manager.removeItem(at: root) }
+    let image = root.appendingPathComponent("a.png")
+    let raw = root.appendingPathComponent("a.RAF")
+    let other = root.appendingPathComponent("b.mov")
+    for file in [image, raw, other] { try Data([1]).write(to: file) }
+    let transfer = MediaTransfer { _ in Issue.record("An invalid group reached Trash") }
+    let batch = await transfer.prepare([image], from: FileAccess(url: root))
+    try manager.removeItem(at: raw)
+    try manager.createSymbolicLink(at: raw, withDestinationURL: other)
+    let result = await transfer.perform(.trash, batch: batch)
+    #expect(result.completed.isEmpty)
+    #expect(result.failures.count == 1)
+    #expect(try Data(contentsOf: image) == Data([1]))
+    #expect(try Data(contentsOf: other) == Data([1]))
+}
