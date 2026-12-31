@@ -121,6 +121,36 @@ func galleryCompanions(_ action: MediaTransfer.Action) async throws {
     #expect(try manager.destinationOfSymbolicLink(atPath: link.path).hasSuffix("elsewhere.xmp"))
 }
 
+/// Ensures unchecked companions stay at the source and their destination names cannot block the selection.
+@Test(arguments: [MediaTransfer.Action.copy, .move, .trash])
+func transferWithoutCompanions(_ action: MediaTransfer.Action) async throws {
+    let folder = try temporaryTestFolder()
+    let manager = FileManager.default
+    defer { try? manager.removeItem(at: folder) }
+    let target = folder.appendingPathComponent("Output", isDirectory: true)
+    try manager.createDirectory(at: target, withIntermediateDirectories: false)
+    let photo = folder.appendingPathComponent("photo.jpg")
+    let raw = folder.appendingPathComponent("photo.RAF")
+    let xmp = folder.appendingPathComponent("photo.xmp")
+    for file in [photo, raw, xmp] { try Data([1]).write(to: file) }
+    let conflict = target.appendingPathComponent("photo.RAF")
+    try Data([2]).write(to: conflict)
+    let transfer = MediaTransfer { file in
+        try FileManager.default.moveItem(at: file, to: target.appendingPathComponent(file.lastPathComponent))
+    }
+    let batch = await transfer.prepare([photo], from: FileAccess(url: folder))
+    #expect(Set(batch.files) == [photo, raw, xmp])
+    let destination = action == .trash ? nil : FileAccess(url: target)
+    let result = await transfer.perform(action, batch: batch.limited(to: [photo]), to: destination)
+    #expect(result.failures.isEmpty)
+    #expect(result.completed == [photo])
+    #expect(manager.fileExists(atPath: photo.path) == (action == .copy))
+    #expect(try Data(contentsOf: raw) == Data([1]))
+    #expect(try Data(contentsOf: xmp) == Data([1]))
+    #expect(try Data(contentsOf: conflict) == Data([2]))
+    #expect(try Set(manager.contentsOfDirectory(atPath: target.path)) == ["photo.jpg", "photo.RAF"])
+}
+
 /// Ensures a collision on any member leaves the whole set at the source while other sets still transfer.
 @Test(arguments: [MediaTransfer.Action.copy, .move], ["a.jpg", "a.RAF", "a.xmp"])
 func companionConflict(_ action: MediaTransfer.Action, conflict: String) async throws {
