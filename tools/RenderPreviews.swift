@@ -604,18 +604,58 @@ enum RenderPreviews {
     }
 
     private static func clickSheetButton(in window: NSWindow, _ title: String, line: Int = #line) throws {
-        guard let content = window.attachedSheet?.contentView,
+        guard let sheet = window.attachedSheet, let content = sheet.contentView,
             let button = descendants(content).compactMap({ $0 as? NSButton }).first(where: { $0.title == title })
         else { throw PreviewError.missingSheetButton(line: line) }
         button.performClick(nil)
-        try waitUntil(line: line) { window.attachedSheet == nil }
+        // A transfer failure can present a second sheet before the next run loop iteration.
+        try waitUntil(line: line) { window.attachedSheet !== sheet }
     }
 
-    private static func showsTrashFiles(_ names: Set<String>, in window: NSWindow) -> Bool {
-        guard let sheet = window.attachedSheet?.contentView else { return false }
-        return descendants(sheet).compactMap({ $0 as? NSTextView }).contains(where: {
-            Set($0.string.components(separatedBy: "\n")) == names
-        })
+    /// Ensures each prompt starts checked and the count and list track the companion checkbox.
+    private static func checkTransferPrompt(
+        in window: NSWindow, _ progress: String, selected: Set<String>, companions: Set<String> = [],
+        includeCompanions: Bool = true, line: Int = #line
+    ) throws {
+        try waitUntil(line: line) { window.attachedSheet != nil }
+        guard let sheet = window.attachedSheet?.contentView,
+            let checkbox = descendants(sheet).compactMap({ $0 as? NSButton }).first(where: {
+                $0.title == "Include sidecar and companion files"
+            }),
+            checkbox.state == .on, checkbox.isEnabled == !companions.isEmpty
+        else { throw PreviewError.transferPromptFailed(line: line) }
+        @MainActor
+        func verify(_ files: Set<String>) throws {
+            let summary = "\(progress) \(files.count.formatted()) \(files.count == 1 ? "file" : "files")"
+            guard descendants(sheet).compactMap({ $0 as? NSTextField }).contains(where: { $0.stringValue == summary }),
+                descendants(sheet).compactMap({ $0 as? NSTextView }).contains(where: {
+                    Set($0.string.components(separatedBy: "\n")) == files
+                })
+            else { throw PreviewError.transferPromptFailed(line: line) }
+        }
+        try verify(selected.union(companions))
+        guard !companions.isEmpty else { return }
+        checkbox.performClick(nil)
+        try verify(selected)
+        if includeCompanions {
+            checkbox.performClick(nil)
+            try verify(selected.union(companions))
+        }
+    }
+
+    /// Ensures a four-digit file count fits the sheet and updates without touching any files.
+    private static func verifyLargeConfirmation(in window: NSWindow, folder: URL, output: URL) throws {
+        let photos = (1...600).map { folder.appendingPathComponent("IMG_\($0).jpg", isDirectory: false) }
+        let raw = (1...600).map { folder.appendingPathComponent("IMG_\($0).RAF", isDirectory: false) }
+        let prompt = TransferConfirmation(.trash, files: photos + raw, selection: Set(photos))
+        Task { _ = await prompt.confirm(in: window) }
+        try checkTransferPrompt(
+            in: window, "Deleting", selected: Set(photos.map(\.lastPathComponent)),
+            companions: Set(raw.map(\.lastPathComponent)))
+        guard let sheet = window.attachedSheet else { throw PreviewError.transferPromptFailed(line: #line) }
+        settle()
+        try capture(sheet, to: output.appendingPathComponent("delete-confirmation-large.png"))
+        try clickSheetButton(in: window, "Cancel")
     }
 
     /// Ensures both layouts transfer the filtered selection and Trash only the confirmed files and companions.
@@ -732,7 +772,21 @@ enum RenderPreviews {
         guard selected() == Array(2...9), try manager.contentsOfDirectory(atPath: moves.path).isEmpty else {
             throw PreviewError.galleryFailed(line: #line)
         }
+        let raw = folder.appendingPathComponent("photo8.RAF")
+        try Data([42]).write(to: raw)
         viewer.transferSelection(.copy, to: FileAccess(url: copies))
+        try checkTransferPrompt(in: window, "Copying", selected: matches, companions: ["photo8.RAF"])
+        guard let copySheet = window.attachedSheet else { throw PreviewError.galleryFailed(line: #line) }
+        try capture(copySheet, to: output.appendingPathComponent("copy-confirmation.png"))
+        try clickSheetButton(in: window, "Cancel")
+        try waitUntil { viewer.canTransferSelection }
+        guard try manager.contentsOfDirectory(atPath: copies.path).isEmpty else {
+            throw PreviewError.galleryFailed(line: #line)
+        }
+        viewer.transferSelection(.copy, to: FileAccess(url: copies))
+        try checkTransferPrompt(
+            in: window, "Copying", selected: matches, companions: ["photo8.RAF"], includeCompanions: false)
+        try clickSheetButton(in: window, "Copy")
         try waitUntil { viewer.canTransferSelection }
         viewer.showRows()
         guard selected() == Array(2...9), showsStatus("Copied 8 files"),
@@ -750,6 +804,9 @@ enum RenderPreviews {
         let bytes = try Data(contentsOf: original)
         try Data([42]).write(to: conflict)
         viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try checkTransferPrompt(
+            in: window, "Moving", selected: ["photo8.png", "photo9.png"], companions: ["photo8.RAF"])
+        try clickSheetButton(in: window, "Move")
         try waitUntil { window.attachedSheet != nil && collection.numberOfItems(inSection: 0) == 9 }
         guard let sheet = window.attachedSheet?.contentView,
             descendants(sheet).compactMap({ $0 as? NSTextField }).contains(where: {
@@ -762,6 +819,8 @@ enum RenderPreviews {
         try waitUntil { move.isEnabled && copy.isEnabled }
         try manager.removeItem(at: conflict)
         viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try checkTransferPrompt(in: window, "Moving", selected: ["photo9.png"])
+        try clickSheetButton(in: window, "Move")
         try waitUntil { viewer.canTransferSelection && collection.numberOfItems(inSection: 0) == 8 }
         viewer.showPreview()
         guard selected() == [2], showsStatus("Moved 1 file"), try Data(contentsOf: conflict) == bytes,
@@ -769,8 +828,11 @@ enum RenderPreviews {
         else { throw PreviewError.galleryFailed(line: #line) }
         collection.selectAll(nil)
         viewer.transferSelection(.move, to: FileAccess(url: moves))
+        try checkTransferPrompt(in: window, "Moving", selected: matches.subtracting(["photo8.png", "photo9.png"]))
+        try clickSheetButton(in: window, "Move")
         try waitUntil { viewer.canRefresh && collection.numberOfItems(inSection: 0) == 2 }
-        guard !viewer.canTransferSelection, try Set(manager.contentsOfDirectory(atPath: moves.path)) == matches,
+        guard !viewer.canTransferSelection,
+            try Set(manager.contentsOfDirectory(atPath: moves.path)) == matches.union(["photo8.RAF"]),
             try Set(manager.contentsOfDirectory(atPath: folder.path)) == [
                 "Copies", "Moves", "photo1.png", "photo5.png",
             ]
@@ -790,10 +852,10 @@ enum RenderPreviews {
         for confirm in [false, true] {
             if confirm { viewer.showRows() }
             delete.performClick(nil)
-            try waitUntil { window.attachedSheet != nil }
-            guard !delete.isEnabled, showsTrashFiles(names, in: window) else {
-                throw PreviewError.galleryFailed(line: #line)
-            }
+            try checkTransferPrompt(
+                in: window, "Deleting", selected: ["photo1.png", "photo5.png"],
+                companions: ["photo1.RAF", "photo1.xmp"])
+            guard !delete.isEnabled else { throw PreviewError.galleryFailed(line: #line) }
             try clickSheetButton(in: window, confirm ? "Move to Trash" : "Cancel")
             if !confirm {
                 try waitUntil { delete.isEnabled }
@@ -806,7 +868,8 @@ enum RenderPreviews {
         guard !delete.isEnabled, try Set(manager.contentsOfDirectory(atPath: discarded.path)) == names,
             try Set(manager.contentsOfDirectory(atPath: folder.path)) == ["Copies", "Moves"]
         else { throw PreviewError.galleryFailed(line: #line) }
-        print("Verified Gallery selection, copies, partial moves, retry and confirmed Trash with companions.")
+        try verifyLargeConfirmation(in: window, folder: folder, output: output)
+        print("Verified Gallery transfer confirmations, companion choices, partial moves, retry and Trash.")
     }
 
     /// Ensures returning to a completed listing skips prefetch, while repairing an offscreen file reloads it.
@@ -1735,6 +1798,8 @@ enum RenderPreviews {
         let second = folder.appendingPathComponent("b.png")
         let replacement = root.appendingPathComponent("new.png")
         for url in [first, second, replacement] { try FileManager.default.copyItem(at: fixture, to: url) }
+        let excluded = folder.appendingPathComponent("a.RAF")
+        try Data([1]).write(to: excluded)
         let ungranted = root.appendingPathComponent("new.RAF")
         try Data([42]).write(to: ungranted)
         let operation = TrashPreviewOperation(destination: discarded)
@@ -1758,10 +1823,10 @@ enum RenderPreviews {
             let trash = toolbarControl(window, "Trash") as? NSButton
         else { throw PreviewError.trashFailed }
         defer { window.close() }
-        func confirmTrash() throws {
+        func confirmTrash(excluding companions: Set<String> = []) throws {
             viewer.trashCurrentMedia()
-            try waitUntil { window.attachedSheet != nil }
-            guard showsTrashFiles([window.title], in: window) else { throw PreviewError.trashFailed }
+            try checkTransferPrompt(
+                in: window, "Deleting", selected: [window.title], companions: companions, includeCompanions: false)
             try clickSheetButton(in: window, "Move to Trash")
             try waitUntil { operation.pendingURL != nil }
             guard !viewer.canTrashCurrentMedia else { throw PreviewError.trashFailed }
@@ -1786,7 +1851,7 @@ enum RenderPreviews {
             throw PreviewError.trashFailed
         }
 
-        try confirmTrash()
+        try confirmTrash(excluding: ["a.RAF"])
         operation.fail()
         try waitUntil { window.attachedSheet != nil }
         try clickSheetButton(in: window, "OK")
@@ -1794,10 +1859,11 @@ enum RenderPreviews {
         guard window.title == "a.png", canvas.image != nil, FileManager.default.fileExists(atPath: first.path) else {
             throw PreviewError.trashFailed
         }
-        try confirmTrash()
+        try confirmTrash(excluding: ["a.RAF"])
         try operation.succeed()
         try waitUntil { window.title == "b.png" && viewer.canTrashCurrentMedia }
-        guard !FileManager.default.fileExists(atPath: first.path), FileManager.default.fileExists(atPath: second.path)
+        guard try Data(contentsOf: excluded) == Data([1]),
+            !FileManager.default.fileExists(atPath: first.path), FileManager.default.fileExists(atPath: second.path)
         else { throw PreviewError.trashFailed }
 
         try confirmTrash()
@@ -1837,10 +1903,9 @@ enum RenderPreviews {
         try waitUntil { viewer.canTrashCurrentMedia }
         for confirm in [false, true] {
             trash.performClick(nil)
-            try waitUntil { window.attachedSheet != nil }
-            guard let sheet = window.attachedSheet, showsTrashFiles(names, in: window) else {
-                throw PreviewError.trashFailed
-            }
+            try checkTransferPrompt(
+                in: window, "Deleting", selected: ["last.png"], companions: ["last.RAF", "last.xmp"])
+            guard let sheet = window.attachedSheet else { throw PreviewError.trashFailed }
             if !confirm {
                 settle()
                 try capture(sheet, to: output.appendingPathComponent("trash-companions.png"))
@@ -1848,12 +1913,12 @@ enum RenderPreviews {
             try clickSheetButton(in: window, confirm ? "Move to Trash" : "Cancel")
             if !confirm {
                 try waitUntil { viewer.canTrashCurrentMedia }
-                guard try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == names.union(["last.txt"])
-                else { throw PreviewError.trashFailed }
+                let remaining = try Set(FileManager.default.contentsOfDirectory(atPath: folder.path))
+                guard remaining == names.union(["last.txt", "a.RAF"]) else { throw PreviewError.trashFailed }
             }
         }
         try waitUntil { canvas.message.headline == "No files remaining" && viewer.canRefresh }
-        guard try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["last.txt"],
+        guard try Set(FileManager.default.contentsOfDirectory(atPath: folder.path)) == ["last.txt", "a.RAF"],
             try names.isSubset(of: FileManager.default.contentsOfDirectory(atPath: discarded.path))
         else { throw PreviewError.trashFailed }
         try verifyNavigationCommands(in: window, gallery: true, allowFolder: false)
@@ -3380,6 +3445,7 @@ enum RenderPreviews {
         case galleryMouseFailed(layout: String, point: CGPoint, line: Int)
         case galleryRatingPlacementFailed
         case missingSheetButton(line: Int)
+        case transferPromptFailed(line: Int)
         case navigationCommandsFailed(line: Int)
         case trashFailed
         case movieFailed(line: Int)
